@@ -28,6 +28,8 @@ fn main() {
         drag_clamps_to_visible_rows_across_spacing,
         click_and_navigation_enter_the_rendered_character,
         preview_list_columns_and_rule_height,
+        preview_list_and_rule_quads,
+        code_band_corner_quads,
         wrapped_list_reserves_only_the_first_row,
         chip_appearances_are_independently_configurable,
         rendered_table_navigation_and_drag,
@@ -502,6 +504,98 @@ fn preview_list_columns_and_rule_height(cx: &mut TestAppContext) {
             .width;
         assert!((ordered.left() - body.left() - number.max(inset)).abs() < px(0.01));
         assert_eq!(rule.size.height, px(24.));
+    });
+}
+
+fn preview_list_and_rule_quads(cx: &mut TestAppContext) {
+    let text = "body\n- bullet\n- [ ] unchecked\n- [x] checked\n\n---\nend";
+    let (view, cx) = open(cx, text, 480., 300.);
+    view.update_in(cx, |editor, window, cx| {
+        let palette = editor.palette();
+        let bounds = window.bounds();
+        let scale = window.scale_factor();
+        let quads = window.painted_quads();
+        let mut row = |needle: &str| {
+            let at = text.find(needle).unwrap();
+            editor.bounds_for_range(at..at, bounds, window, cx).unwrap()
+        };
+        let radius = 16. * 0.2015 * scale;
+        for (needle, fill, border) in [
+            ("bullet", Some(palette.primary), 0.),
+            ("unchecked", None, 1.5),
+            (" checked", Some(palette.muted), 0.),
+        ] {
+            let row = row(needle);
+            let quad = quads
+                .iter()
+                .find(|quad| {
+                    quad.bounds.top().0 >= row.top().as_f32() * scale
+                        && quad.bounds.bottom().0 <= row.bottom().as_f32() * scale
+                        && quad.corner_radii.top_left.0 == radius
+                })
+                .unwrap();
+            assert!((quad.bounds.size.width.0 - 2. * radius).abs() <= 1.);
+            assert!((quad.bounds.size.height.0 - 2. * radius).abs() <= 1.);
+            assert!(
+                quad.bounds.left().0 < row.left().as_f32() * scale,
+                "{needle}: {:?}, {row:?}",
+                quad.bounds
+            );
+            let widths = &quad.border_widths;
+            for width in [widths.top, widths.right, widths.bottom, widths.left] {
+                assert_eq!(width, px(border).scale(scale));
+            }
+            assert_eq!(
+                quad.background,
+                fill.unwrap_or(gpui::transparent_black()).into()
+            );
+            if fill.is_none() {
+                assert_eq!(quad.border_color, palette.primary);
+            }
+        }
+        let body = row("body");
+        let rule = row("---");
+        let quad = quads
+            .iter()
+            .find(|quad| quad.background == palette.muted.opacity(0.35).into())
+            .unwrap();
+        assert_eq!(quad.bounds.top().0, rule.center().y.as_f32() * scale);
+        assert_eq!(quad.bounds.left().0, body.left().as_f32() * scale);
+        assert_eq!(quad.bounds.size.height.0, scale);
+        assert_eq!(
+            quad.bounds.size.width.0,
+            (480. - 2. * body.left().as_f32()) * scale
+        );
+    });
+}
+
+fn code_band_corner_quads(cx: &mut TestAppContext) {
+    let (view, cx) = open(cx, "body\n```rs\ncode\n```\nend", 480., 300.);
+    view.update_in(cx, |editor, window, _| {
+        let color = editor.palette().code_background.into();
+        let radius = 4. * window.scale_factor();
+        let mut bands = window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| quad.background == color)
+            .collect::<Vec<_>>();
+        bands.sort_by(|a, b| {
+            a.bounds.top().cmp(&b.bounds.top()).then_with(|| {
+                b.corner_radii
+                    .top_left
+                    .0
+                    .max(b.corner_radii.bottom_left.0)
+                    .total_cmp(&a.corner_radii.top_left.0.max(a.corner_radii.bottom_left.0))
+            })
+        });
+        bands.dedup_by_key(|quad| quad.bounds);
+        assert_eq!(bands.len(), 3);
+        for (band, (top, bottom)) in bands.iter().zip([(radius, 0.), (0., 0.), (0., radius)]) {
+            assert_eq!(band.corner_radii.top_left.0, top);
+            assert_eq!(band.corner_radii.top_right.0, top);
+            assert_eq!(band.corner_radii.bottom_left.0, bottom);
+            assert_eq!(band.corner_radii.bottom_right.0, bottom);
+        }
     });
 }
 

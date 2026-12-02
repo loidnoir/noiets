@@ -1,5 +1,5 @@
 use super::*;
-use crate::style::Document;
+use crate::document::Document;
 
 #[test]
 fn adjacent_blocks_expand_independently_and_include_unclosed_eof() {

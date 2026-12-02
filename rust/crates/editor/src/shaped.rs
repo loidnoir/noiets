@@ -2,15 +2,15 @@ use std::{cell::OnceCell, sync::Arc};
 
 use editor_core::Buffer;
 use gpui::{
-    App, LineLayout, Pixels, Point, ShapedLine, SharedString, StrikethroughStyle, TextAlign,
-    TextRun, Window, WindowTextSystem, WrappedLine, point, px,
+    App, LineLayout, Pixels, Point, ShapedLine, SharedString, TextAlign, TextRun, Window,
+    WindowTextSystem, WrappedLine, point, px,
 };
 
 use crate::{
     EditorPalette, EditorTheme, FontRole,
-    code::CodeKind,
-    preview::{BlockDecoration, DisplayMap},
-    style::{Face, Ink, Presentation},
+    display_map::DisplayMap,
+    elements::{heading, highlight, math, strikethrough, syntax},
+    presentation::{Face, Ink, Presentation},
 };
 
 #[derive(Clone, Copy)]
@@ -53,56 +53,16 @@ pub(crate) struct BlockShaper<'a> {
 }
 
 impl BlockShaper<'_> {
-    fn dash_metrics(&self) -> (Pixels, Pixels) {
-        *self.dash.get_or_init(|| {
-            let marker = &self.theme.fonts.unordered_marker;
-            let font = self.text_system.resolve_font(&marker.font);
-            let half = self.text_system.layout_width(font, marker.size, '-') / 2.;
-            let dash = self.text_system.shape_line(
-                "- ".into(),
-                marker.size,
-                &[TextRun {
-                    len: 2,
-                    font: marker.font.clone(),
-                    ..Default::default()
-                }],
-                None,
-            );
-            (half, (dash.width + px(4.)) * 0.77)
-        })
-    }
-
-    pub fn dash_half(&self) -> Pixels {
-        self.dash_metrics().0
-    }
-
-    pub fn list_inset(&self) -> Pixels {
-        self.dash_metrics().1
-    }
-
-    pub fn task_reserve(&self, inset: Pixels) -> Pixels {
-        let body = &self.theme.fonts.body;
-        let font = self.text_system.resolve_font(&body.font);
-        (inset - self.text_system.layout_width(font, body.size, ' ')).max(px(0.))
-    }
-
     pub fn shape(
         &self,
         buffer: &Buffer,
         start: usize,
         width: Pixels,
         presentation: &Presentation,
-        list_inset: Pixels,
         first_inset: Pixels,
     ) -> (ShapedBlock, Vec<RowEdge>, Pixels) {
         let text: SharedString = presentation.text.clone().into();
-        let (ordered_end, ordered_task) = match presentation.preview.decoration {
-            BlockDecoration::Ordered(end, task) => (
-                Some(presentation.preview.map.to_display(end)),
-                task.is_some(),
-            ),
-            _ => (None, false),
-        };
+        let stop = presentation.column_stop;
         let Self {
             theme,
             palette,
@@ -125,20 +85,13 @@ impl BlockShaper<'_> {
                 Ink::Text => palette.editor_text,
                 Ink::Muted => palette.muted,
                 Ink::Accent => palette.primary,
-                Ink::Math => palette.inline_code,
-                Ink::Syntax(kind) => match kind {
-                    CodeKind::Keyword => palette.code_keyword,
-                    CodeKind::Type => palette.code_type,
-                    CodeKind::String => palette.code_string,
-                    CodeKind::Comment => palette.code_comment,
-                    CodeKind::Number => palette.code_number,
-                },
+                Ink::Math => math::colour(palette),
+                Ink::Syntax(kind) => syntax::colour(kind, palette),
             };
             let size = role.size.max(px(1.));
-            if groups
-                .last()
-                .is_none_or(|group| group.size != size || ordered_end == Some(offset))
-            {
+            if groups.last().is_none_or(|group| {
+                group.size != size || stop.is_some_and(|stop| stop.column == offset)
+            }) {
                 groups.push(SizeGroup {
                     size,
                     end: offset,
@@ -152,23 +105,15 @@ impl BlockShaper<'_> {
                 len: styled.end - offset,
                 font,
                 color,
-                background_color: styled
-                    .style
-                    .highlight
-                    .then_some(palette.highlight_background),
-                strikethrough: styled.style.strike.then_some(StrikethroughStyle {
-                    color: None,
-                    thickness: px(1.),
-                }),
+                background_color: highlight::background(styled.style.highlight, palette),
+                strikethrough: strikethrough::text_style(styled.style.strike, theme.strikethrough),
                 ..Default::default()
             });
             offset = styled.end;
             group.end = offset;
-            if ordered_end == Some(offset) {
-                group.minimum_width = list_inset;
-                if ordered_task {
-                    group.trailing_pad = self.task_reserve(list_inset);
-                }
+            if let Some(stop) = stop.filter(|stop| stop.column == offset) {
+                group.minimum_width = stop.minimum_width;
+                group.trailing_pad = stop.trailing_pad;
             }
         }
         if let Some(group) = groups.last_mut()
@@ -182,7 +127,7 @@ impl BlockShaper<'_> {
         let ascent = text_system.ascent(base_font, base_size);
         let descent = text_system.descent(base_font, base_size).abs();
         let (shaped, edges, ascent, descent) =
-            if groups.len() <= 1 && ordered_end.is_none() && first_inset == px(0.) {
+            if groups.len() <= 1 && stop.is_none() && first_inset == px(0.) {
                 let (size, runs) = groups.first().map_or((base_size, &[][..]), |group| {
                     (group.size, group.runs.as_slice())
                 });
@@ -446,7 +391,7 @@ fn mixed_wraps(
 fn role(theme: &EditorTheme, face: Face) -> &FontRole {
     match face {
         Face::Body => &theme.fonts.body,
-        Face::Heading(level) => &theme.fonts.headings[level - 1].font,
+        Face::Heading(level) => heading::font(theme, level),
         Face::Quote => &theme.fonts.quote,
         Face::Code => &theme.fonts.code,
         Face::Ordered => &theme.fonts.ordered_list_number,

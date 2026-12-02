@@ -1,6 +1,10 @@
 use gpui::{App, Hsla, Pixels, Rgba, TextSystem, WindowAppearance, px, rgb};
 
-use crate::fonts::EditorFonts;
+use crate::{
+    ChipAppearance, CodeBlockAppearance, ImageAppearance, ListAppearance, QuoteAppearance,
+    RuleAppearance, StrikethroughAppearance, TableAppearance, TagChipAppearance,
+    fonts::EditorFonts,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EditorPalette {
@@ -57,49 +61,6 @@ fn gray(white: f32) -> Rgba {
     srgb(white, white, white)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ChipAppearance {
-    pub corner_radius: Pixels,
-    pub horizontal_padding: Pixels,
-    pub height_inset: Pixels,
-}
-
-impl Default for ChipAppearance {
-    fn default() -> Self {
-        Self {
-            corner_radius: px(2.),
-            horizontal_padding: px(1.),
-            height_inset: px(3.),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TagChipAppearance {
-    pub geometry: ChipAppearance,
-    pub opacity: f32,
-}
-
-impl Default for TagChipAppearance {
-    fn default() -> Self {
-        Self {
-            geometry: ChipAppearance::default(),
-            opacity: 0.14,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct CodeBlockAppearance {
-    pub padding: Pixels,
-}
-
-impl Default for CodeBlockAppearance {
-    fn default() -> Self {
-        Self { padding: px(10.) }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorTheme {
     pub light: EditorPalette,
@@ -108,6 +69,12 @@ pub struct EditorTheme {
     pub tag_chip: TagChipAppearance,
     pub inline_code_chip: ChipAppearance,
     pub code_block: CodeBlockAppearance,
+    pub list: ListAppearance,
+    pub quote: QuoteAppearance,
+    pub rule: RuleAppearance,
+    pub table: TableAppearance,
+    pub image: ImageAppearance,
+    pub strikethrough: StrikethroughAppearance,
     pub line_spacing: Pixels,
     pub paragraph_spacing: Pixels,
     pub max_column_width: Pixels,
@@ -124,6 +91,12 @@ impl EditorTheme {
             tag_chip: TagChipAppearance::default(),
             inline_code_chip: ChipAppearance::default(),
             code_block: CodeBlockAppearance::default(),
+            list: ListAppearance::default(),
+            quote: QuoteAppearance::default(),
+            rule: RuleAppearance::default(),
+            table: TableAppearance::default(),
+            image: ImageAppearance::default(),
+            strikethrough: StrikethroughAppearance::default(),
             line_spacing: px(3.5),
             paragraph_spacing: px(0.),
             max_column_width: px(760.),

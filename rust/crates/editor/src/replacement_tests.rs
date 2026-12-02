@@ -1,4 +1,7 @@
-use super::{images::image_reference, style::Document, table::TableRow};
+use super::{
+    document::Document,
+    elements::{image::image_reference, table::TableRow},
+};
 
 #[test]
 fn table_uses_swift_cell_and_header_rules() {

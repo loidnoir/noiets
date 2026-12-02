@@ -1,14 +1,15 @@
 use gpui::{
     App, Bounds, ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Style, Window, div, fill, outline, point,
-    prelude::*, px, relative, size,
+    Entity, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, LayoutId, MouseButton,
+    MouseMoveEvent, MouseUpEvent, Pixels, Style, Window, div, fill, point, prelude::*, px,
+    relative, size,
 };
 
 use crate::{
     Editor,
+    elements::{self, chip, code_block},
     keys::KEY_CONTEXT,
-    layout::{DecorationGeometry, Replacement},
+    layout::Replacement,
 };
 
 struct EditorElement(Entity<Editor>);
@@ -160,14 +161,11 @@ impl Editor {
             }),
             |window| {
                 for index in visible.clone() {
-                    for ((color, radius), mut bounds) in self
+                    for ((color, radius), bounds) in self
                         .layout
                         .chips(index, self.scroll..self.scroll + viewport.size.height)
                     {
-                        bounds.origin += origin;
-                        let mut quad = fill(bounds, color);
-                        quad.corner_radii = radius.into();
-                        window.paint_quad(quad);
+                        chip::paint(bounds, origin, color, radius, window);
                     }
                 }
             },
@@ -194,58 +192,11 @@ impl Editor {
         for index in visible {
             let clip = self.line_viewport(index, viewport);
             window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                if let Some((mut band, corners)) = self.layout.code_band(index, viewport.size.width)
-                {
-                    band.origin += origin;
-                    let mut quad = fill(band, palette.code_background);
-                    quad.corner_radii = corners;
-                    window.paint_quad(quad);
+                if let Some((band, corners)) = self.layout.code_band(index, viewport.size.width) {
+                    code_block::paint(band, corners, origin, palette.code_background, window);
                 }
                 if let Some(decoration) = self.layout.block_decoration(index, viewport.size.width) {
-                    let quad = match decoration {
-                        DecorationGeometry::Rule(mut bounds) => {
-                            bounds.origin += origin;
-                            fill(
-                                bounds,
-                                Hsla {
-                                    a: 0.35,
-                                    ..palette.muted
-                                },
-                            )
-                        }
-                        DecorationGeometry::Quote(mut bounds, radii) => {
-                            bounds.origin += origin;
-                            let mut quad = fill(
-                                bounds,
-                                Hsla {
-                                    a: 0.5,
-                                    ..palette.muted
-                                },
-                            );
-                            quad.corner_radii = radii;
-                            quad
-                        }
-                        DecorationGeometry::Marker {
-                            mut bounds,
-                            radius,
-                            task,
-                        } => {
-                            bounds.origin += origin;
-                            let mut quad = match task {
-                                Some(false) => {
-                                    let mut quad =
-                                        outline(bounds, palette.primary, Default::default());
-                                    quad.border_widths = px(1.5).into();
-                                    quad
-                                }
-                                Some(true) => fill(bounds, palette.muted),
-                                None => fill(bounds, palette.primary),
-                            };
-                            quad.corner_radii = radius.into();
-                            quad
-                        }
-                    };
-                    window.paint_quad(quad);
+                    elements::paint_decoration(decoration, origin, &palette, &self.theme, window);
                 }
                 let block = self.layout.block(index);
                 let block_origin = origin + point(px(0.), self.layout.top(index));

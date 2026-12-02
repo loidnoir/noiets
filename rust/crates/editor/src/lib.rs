@@ -1,17 +1,16 @@
-mod code;
+mod display_map;
+mod document;
 mod element;
+mod elements;
 mod fonts;
-mod images;
 mod input;
 mod keys;
 mod layout;
+mod presentation;
 mod preview;
 #[cfg(test)]
 mod replacement_tests;
 mod shaped;
-mod style;
-mod table;
-mod tags;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -24,13 +23,20 @@ use gpui::{
     Point, ScrollEvent, Subscription, Task, TextSystem, Window, WindowAppearance, point, px, size,
 };
 
-pub use fonts::{EditorFonts, FontRole, HeadingRole};
-pub use images::{ImageResolver, ImageSource};
-pub use preview::{EditorEvent, LinkKind, PreviewOptions};
-pub use tags::TagColourStore;
-pub use theme::{
-    ChipAppearance, CodeBlockAppearance, EditorPalette, EditorTheme, TagChipAppearance,
+pub use elements::image::{ImageAppearance, ImageResolver, ImageSource};
+pub use elements::{
+    blockquote::QuoteAppearance,
+    code_block::CodeBlockAppearance,
+    inline_code::ChipAppearance,
+    list::ListAppearance,
+    strikethrough::StrikethroughAppearance,
+    table::TableAppearance,
+    tag::{TagChipAppearance, TagColourStore},
+    thematic_break::RuleAppearance,
 };
+pub use fonts::{EditorFonts, FontRole, HeadingRole};
+pub use preview::{EditorEvent, LinkKind, PreviewOptions};
+pub use theme::{EditorPalette, EditorTheme};
 
 pub type TagColourProvider = Box<dyn Fn(&str) -> Hsla>;
 
@@ -47,7 +53,7 @@ pub struct Editor {
     preview_options: PreviewOptions,
     tag_colour_provider: Option<TagColourProvider>,
     pending_link: Option<(usize, preview::Link)>,
-    images: images::Images,
+    images: elements::image::Images,
     pending_images: Vec<String>,
     appearance: WindowAppearance,
     line_height: Pixels,

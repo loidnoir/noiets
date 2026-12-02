@@ -1,7 +1,15 @@
 use std::ops::Range;
 
+use gpui::Hsla;
+use markdown::{Token, TokenKind};
+
+use crate::{
+    EditorPalette,
+    presentation::{Ink, Runs},
+};
+
 #[cfg(test)]
-#[path = "code_tests.rs"]
+#[path = "syntax_tests.rs"]
 mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,7 +26,31 @@ pub(crate) struct CodeSpan {
     pub kind: CodeKind,
 }
 
-pub(crate) fn spans(line: &str, language: &str) -> Vec<CodeSpan> {
+pub(crate) fn apply_spans(text: &str, token: Token, line_start: usize, runs: &mut Runs) {
+    if let TokenKind::CodeContent {
+        language: Some(language),
+    } = token.kind
+    {
+        let start = token.range.start - line_start;
+        for span in spans(&text[token.range], &language) {
+            runs.apply(start + span.range.start..start + span.range.end, |style| {
+                style.ink = Ink::Syntax(span.kind);
+            });
+        }
+    }
+}
+
+pub(crate) fn colour(kind: CodeKind, palette: &EditorPalette) -> Hsla {
+    match kind {
+        CodeKind::Keyword => palette.code_keyword,
+        CodeKind::Type => palette.code_type,
+        CodeKind::String => palette.code_string,
+        CodeKind::Comment => palette.code_comment,
+        CodeKind::Number => palette.code_number,
+    }
+}
+
+fn spans(line: &str, language: &str) -> Vec<CodeSpan> {
     let Some(spec) = Language::get(language) else {
         return Vec::new();
     };

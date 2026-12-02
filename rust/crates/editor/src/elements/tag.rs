@@ -1,3 +1,8 @@
+use crate::ChipAppearance;
+use crate::preview::{Chip, LinkKind, PreviewParts, TokenCx};
+
+use crate::presentation::{Ink, Style};
+
 use std::collections::{BTreeSet, HashMap};
 
 use gpui::{Hsla, Rgba, rgb};
@@ -112,5 +117,46 @@ mod tests {
                 assert!((value - (expected * transform.0 + transform.1)).abs() < 0.0001);
             }
         }
+    }
+}
+
+pub(super) fn token_style(style: &mut Style) {
+    style.ink = Ink::Text;
+}
+
+pub(super) fn token_preview(cx: &TokenCx<'_>, parts: &mut PreviewParts) {
+    let range = cx.range();
+    let start = cx
+        .prev()
+        .filter(|prev| prev.kind == TokenKind::TagMarker)
+        .map_or(range.start, |prev| prev.range.start - cx.line.start);
+    let range = start..range.end;
+    let name = cx.value(cx.token());
+    parts.chips.push(Chip {
+        range: range.clone(),
+        tag: Some(name.to_lowercase()),
+    });
+    parts.link(range, LinkKind::Tag, name);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TagChipAppearance {
+    pub geometry: ChipAppearance,
+    pub opacity: f32,
+}
+
+impl Default for TagChipAppearance {
+    fn default() -> Self {
+        Self {
+            geometry: ChipAppearance::default(),
+            opacity: 0.14,
+        }
+    }
+}
+
+pub(crate) fn chip_colour(color: Option<Hsla>, primary: Hsla, opacity: f32) -> Hsla {
+    Hsla {
+        a: opacity.clamp(0., 1.),
+        ..color.unwrap_or(primary)
     }
 }

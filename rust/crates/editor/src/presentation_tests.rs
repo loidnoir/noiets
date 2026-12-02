@@ -1,4 +1,8 @@
 use super::*;
+use crate::document::Document;
+use editor_core::LineEdit;
+use markdown::BlockScan;
+use std::rc::Rc;
 
 #[test]
 fn unrelated_line_edits_reuse_table_splits_and_image_parses() {
