@@ -1,11 +1,17 @@
-use std::{collections::BTreeMap, ops::Range};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+    rc::Rc,
+};
 
 use editor_core::LineEdit;
 use markdown::{BlockScan, LineKind, StructureId, TokenKind, changed_line_span, line_tokens};
 
 use crate::{
     code::{self, CodeKind},
+    images::image_reference,
     preview::{Preview, PreviewOptions},
+    table::Table,
 };
 
 #[cfg(test)]
@@ -18,6 +24,9 @@ pub(crate) struct Document {
     signature: Vec<StructureId>,
     block_runs: Vec<Range<usize>>,
     preview_lines: Vec<usize>,
+    tables: BTreeMap<usize, Rc<Table>>,
+    images: BTreeMap<String, Vec<usize>>,
+    image_lines: BTreeMap<usize, String>,
 }
 
 impl Default for Document {
@@ -28,10 +37,22 @@ impl Default for Document {
 
 impl Document {
     pub fn new(text: String) -> Self {
+        Self::scan(text, None)
+    }
+
+    fn scan(text: String, previous: Option<&Self>) -> Self {
         let scan = BlockScan::scan(&text);
         let signature = scan.structure_signature();
         let mut block_runs = Vec::with_capacity(scan.lines.len());
         let mut first = 0;
+        let mut tables = BTreeMap::new();
+        let old_tables: HashMap<_, _> = previous
+            .into_iter()
+            .flat_map(|doc| doc.tables.values())
+            .map(|table| (&table.rows, table))
+            .collect();
+        let mut images = BTreeMap::<String, Vec<usize>>::new();
+        let mut image_lines = BTreeMap::new();
         while first < scan.lines.len() {
             let mut end = first + 1;
             use LineKind::{
@@ -51,6 +72,31 @@ impl Document {
                     _ => break,
                 }
             }
+            if matches!(opening, TableRow | TableDelimiterRow) {
+                let rows = scan.lines[first..end]
+                    .iter()
+                    .map(|line| {
+                        if line.kind == TableDelimiterRow {
+                            crate::table::TableRow::Delimiter
+                        } else {
+                            crate::table::TableRow::cells(&text[line.content_range.clone()])
+                        }
+                    })
+                    .collect();
+                let table = if let Some(table) = old_tables.get(&rows) {
+                    Rc::clone(table)
+                } else {
+                    Rc::new(Table::new(rows))
+                };
+                tables.insert(first, table);
+            }
+            if matches!(opening, LineKind::Paragraph)
+                && let Some(reference) =
+                    image_reference(&text[scan.lines[first].content_range.clone()])
+            {
+                images.entry(reference.to_owned()).or_default().push(first);
+                image_lines.insert(first, reference.to_owned());
+            }
             block_runs.extend(std::iter::repeat_n(first..end, end - first));
             first = end;
         }
@@ -59,11 +105,7 @@ impl Document {
             .iter()
             .enumerate()
             .filter_map(|(index, line)| {
-                (!matches!(
-                    line.kind,
-                    LineKind::Code { .. } | LineKind::TableRow | LineKind::TableDelimiterRow
-                ))
-                .then_some(index)
+                (!matches!(line.kind, LineKind::Code { .. })).then_some(index)
             })
             .collect();
         Self {
@@ -72,11 +114,14 @@ impl Document {
             signature,
             block_runs,
             preview_lines,
+            tables,
+            images,
+            image_lines,
         }
     }
 
-    pub fn update(&mut self, text: String, edits: &[LineEdit]) -> Range<usize> {
-        let next = Self::new(text);
+    pub fn update(&mut self, text: String, edits: &[LineEdit]) -> (Range<usize>, Vec<usize>) {
+        let next = Self::scan(text, Some(self));
         let changed = if edits
             .iter()
             .any(|edit| edit.old_lines.len() != edit.new_lines.len())
@@ -99,25 +144,75 @@ impl Document {
         } else {
             changed_line_span(&self.signature, &next.signature)
         };
+        let mut table_lines = Vec::new();
+        if !next.tables.is_empty() {
+            let mut aligned = vec![None; self.line_count()];
+            for (&start, table) in &self.tables {
+                aligned[start..start + table.rows.len()].fill(Some(Rc::as_ptr(table)));
+            }
+            for edit in edits {
+                if edit.old_lines.len() != edit.new_lines.len() {
+                    aligned.splice(
+                        edit.old_lines.clone(),
+                        std::iter::repeat_n(None, edit.new_lines.len()),
+                    );
+                }
+            }
+            for (&start, table) in &next.tables {
+                let range = start..start + table.rows.len();
+                if aligned[range.clone()]
+                    .iter()
+                    .any(|old| *old != Some(Rc::as_ptr(table)))
+                {
+                    table_lines.extend(range);
+                }
+            }
+        }
         *self = next;
-        changed
+        (changed, table_lines)
+    }
+
+    pub fn table(&self, index: usize) -> Option<&Rc<Table>> {
+        self.tables.get(&self.block_runs[index].start)
+    }
+
+    pub fn table_row(&self, index: usize) -> Option<(&Table, usize)> {
+        self.table(index)
+            .map(|table| (table.as_ref(), index - self.block_runs[index].start))
+    }
+
+    pub fn image(&self, index: usize) -> Option<&str> {
+        self.image_lines.get(&index).map(String::as_str)
+    }
+
+    pub fn image_references(&self) -> impl Iterator<Item = &str> {
+        self.images.keys().map(String::as_str)
+    }
+
+    pub fn image_lines(&self, reference: &str) -> &[usize] {
+        self.images.get(reference).map_or(&[], Vec::as_slice)
     }
 
     pub fn line_count(&self) -> usize {
         self.scan.lines.len()
     }
 
-    pub fn is_code(&self, index: usize) -> bool {
-        self.scan.lines.get(index).is_some_and(|line| {
-            matches!(
-                line.kind,
-                LineKind::Code { .. } | LineKind::FenceDelimiter { .. }
-            )
+    pub fn code_band(&self, index: usize) -> Option<CodeBand> {
+        let kind = &self.scan.lines.get(index)?.kind;
+        if !matches!(
+            kind,
+            LineKind::Code { .. } | LineKind::FenceDelimiter { .. }
+        ) {
+            return None;
+        }
+        let run = &self.block_runs[index];
+        Some(CodeBand {
+            top: index == run.start,
+            bottom: index + 1 == run.end,
+            fence: matches!(kind, LineKind::FenceDelimiter { .. }),
+            label: index == run.start
+                && matches!(kind, LineKind::FenceDelimiter { language: Some(_) }),
         })
-    }
-
-    pub fn opens_band(&self, index: usize) -> bool {
-        self.is_code(index) && (index == 0 || !self.is_code(index - 1))
     }
 
     pub fn active_lines(&self, selection: Range<usize>, options: PreviewOptions) -> Range<usize> {
@@ -161,7 +256,7 @@ impl Document {
         };
         let source = &self.text[line.content_range.clone()];
         let tokens = line_tokens(&self.text, line);
-        let preview = if raw {
+        let preview = if raw || self.image(index).is_some() {
             Preview::default()
         } else {
             Preview::new(source, start, &line.kind, &tokens)
@@ -262,8 +357,7 @@ impl Document {
             runs,
             text: preview.map.visible_text(source),
             preview,
-            code: self.is_code(index),
-            opens_band: self.opens_band(index),
+            code_band: self.code_band(index),
         }
     }
 }
@@ -326,8 +420,15 @@ pub(crate) struct Presentation {
     pub runs: Vec<StyledRun>,
     pub text: String,
     pub preview: Preview,
-    pub code: bool,
-    pub opens_band: bool,
+    pub code_band: Option<CodeBand>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CodeBand {
+    pub top: bool,
+    pub bottom: bool,
+    pub fence: bool,
+    pub label: bool,
 }
 
 struct Runs(BTreeMap<usize, Style>);

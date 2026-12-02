@@ -1,12 +1,16 @@
 mod code;
 mod element;
 mod fonts;
+mod images;
 mod input;
 mod keys;
 mod layout;
 mod preview;
+#[cfg(test)]
+mod replacement_tests;
 mod shaped;
 mod style;
+mod table;
 mod tags;
 #[cfg(test)]
 mod tests;
@@ -21,9 +25,10 @@ use gpui::{
 };
 
 pub use fonts::{EditorFonts, FontRole, HeadingRole};
+pub use images::{ImageResolver, ImageSource};
 pub use preview::{EditorEvent, LinkKind, PreviewOptions};
 pub use tags::TagColourStore;
-pub use theme::{ChipAppearance, EditorPalette, EditorTheme};
+pub use theme::{ChipAppearance, CodeBlockAppearance, EditorPalette, EditorTheme};
 
 pub type TagColourProvider = Box<dyn Fn(&str) -> Hsla>;
 
@@ -40,6 +45,9 @@ pub struct Editor {
     preview_options: PreviewOptions,
     tag_colour_provider: Option<TagColourProvider>,
     pending_link: Option<(usize, preview::Link)>,
+    images: images::Images,
+    image_scan: Option<u64>,
+    pending_images: Vec<String>,
     appearance: WindowAppearance,
     line_height: Pixels,
     focus: FocusHandle,
@@ -63,6 +71,9 @@ impl Editor {
             preview_options: PreviewOptions::default(),
             tag_colour_provider: None,
             pending_link: None,
+            images: Default::default(),
+            image_scan: None,
+            pending_images: Vec::new(),
             appearance: cx.window_appearance(),
             line_height,
             focus: cx.focus_handle(),
@@ -249,6 +260,22 @@ impl Editor {
             if self.layout.width_changed(width) {
                 self.goal_x = None;
             }
+            let anchor = if !self.dragging
+                && !self.pending_images.is_empty()
+                && !self.layout.width_changed(width)
+            {
+                self.layout
+                    .intersecting_blocks(self.scroll..self.scroll + viewport.size.height)
+                    .next()
+                    .map(|index| (index, self.scroll - self.layout.top(index)))
+            } else {
+                None
+            };
+            if !self.dragging {
+                for reference in self.pending_images.drain(..) {
+                    self.layout.image_loaded(&reference);
+                }
+            }
             let palette = self.palette();
             let updated = self.layout.sync(
                 &mut self.core,
@@ -258,6 +285,7 @@ impl Editor {
                     palette,
                     options: self.preview_options,
                     tag_colours: self.tag_colour_provider.as_ref(),
+                    images: &self.images,
                 },
                 text_system,
             );
@@ -274,6 +302,9 @@ impl Editor {
                 if normalized != selection {
                     self.core.set_ime_selection(normalized);
                 }
+            }
+            if let Some((index, offset)) = anchor {
+                self.scroll = self.layout.top(index) + offset;
             }
             self.scroll = self.scroll.min(self.max_scroll(viewport));
         }
@@ -381,6 +412,19 @@ impl Editor {
         };
         let relative = event.position - self.content_origin(viewport);
         self.pending_link = None;
+        if matches!(event.click_count, 1 | 2)
+            && !event.modifiers.shift
+            && event.position.y >= viewport.top()
+            && event.position.y < viewport.bottom()
+            && let Some(reference) = self.layout.image_at(relative, event.click_count == 2)
+            && let Some(source) = self.images.source(reference)
+        {
+            cx.emit(EditorEvent::OpenImage {
+                reference: reference.to_owned(),
+                source: source.clone(),
+            });
+            return;
+        }
         if event.click_count == 1
             && !event.modifiers.shift
             && viewport.contains(&event.position)

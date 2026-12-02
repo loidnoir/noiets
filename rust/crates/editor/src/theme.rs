@@ -69,10 +69,21 @@ impl Default for ChipAppearance {
     fn default() -> Self {
         Self {
             tag_opacity: 0.14,
-            corner_radius: px(4.),
-            horizontal_padding: px(2.),
+            corner_radius: px(2.),
+            horizontal_padding: px(1.),
             height_inset: px(3.),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CodeBlockAppearance {
+    pub padding: Pixels,
+}
+
+impl Default for CodeBlockAppearance {
+    fn default() -> Self {
+        Self { padding: px(10.) }
     }
 }
 
@@ -82,6 +93,7 @@ pub struct EditorTheme {
     pub dark: EditorPalette,
     pub fonts: EditorFonts,
     pub chips: ChipAppearance,
+    pub code_block: CodeBlockAppearance,
     pub line_spacing: Pixels,
     pub paragraph_spacing: Pixels,
     pub max_column_width: Pixels,
@@ -96,6 +108,7 @@ impl EditorTheme {
             dark: EditorPalette::standard(true),
             fonts: EditorFonts::standard(cx.text_system()),
             chips: ChipAppearance::default(),
+            code_block: CodeBlockAppearance::default(),
             line_spacing: px(3.5),
             paragraph_spacing: px(0.),
             max_column_width: px(760.),

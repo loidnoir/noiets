@@ -314,6 +314,7 @@ fn navigation_and_ime_use_each_blocks_row_height(cx: &mut TestAppContext) {
                 palette,
                 options: editor.preview_options,
                 tag_colours: None,
+                images: &editor.images,
             },
             cx.text_system(),
         );
@@ -398,7 +399,7 @@ fn large_fence_changes_only_delimiters_and_blink_skips_active_lookup(cx: &mut Te
         let tops = editor.layout.top_writes;
         editor.set_selected_text_range(14..14, window, cx);
         assert_eq!(editor.layout.reshaped_since(&before), [0, 1, 258]);
-        assert_eq!(editor.layout.top_writes, tops);
+        assert_eq!(editor.layout.top_writes, tops + 2);
         let lookups = editor.layout.active_lookups;
         let candidates = editor.layout.transition_candidates;
         let before = editor.layout.shape_counts();
@@ -412,10 +413,11 @@ fn large_fence_changes_only_delimiters_and_blink_skips_active_lookup(cx: &mut Te
         assert_eq!(editor.layout.active_lookups, lookups + 1);
         assert_eq!(editor.layout.transition_candidates, candidates);
         assert!(editor.layout.reshaped_since(&before).is_empty());
+        assert_eq!(editor.layout.top_writes, tops + 2);
         editor.set_selected_text_range(text.len()..text.len(), window, cx);
         assert_eq!(editor.layout.transition_candidates - candidates, 3);
         assert_eq!(editor.layout.reshaped_since(&before), [1, 258, 259]);
-        assert_eq!(editor.layout.top_writes, tops);
+        assert_eq!(editor.layout.top_writes, tops + 4);
     });
 }
 
@@ -568,6 +570,44 @@ fn splitting_a_paragraph_does_not_reshape_shifted_unedited_paragraphs(cx: &mut T
         editor.replace_text_in_range(Some(1..1), "\n", window, cx);
         assert_eq!(editor.layout.reshaped_since(&before), [0, 1, 2]);
         editor.layout.assert_matches(editor.core.buffer());
+    });
+}
+
+#[gpui::test]
+fn table_activation_reuses_widths_and_invalidates_only_the_run(cx: &mut TestAppContext) {
+    let text = "intro\n| name | other |\n|---|---|\n| value | more |\nafter\n\n| separate |";
+    let (view, cx) = cx.add_window_view(|_, cx| Editor::new(text, EditorTheme::standard(cx), cx));
+    cx.run_until_parked();
+    view.update_in(cx, |editor, window, cx| {
+        let before = editor.layout.shape_counts();
+        let table = editor.layout.table_for_test(1);
+        assert_eq!(table.measurements.get(), 1);
+        assert!(editor.layout.block(1).text.is_none());
+        let at = text.find("value").unwrap();
+        editor.set_selected_text_range(at..at, window, cx);
+        assert_eq!(editor.layout.reshaped_since(&before), [0, 1, 2, 3]);
+        for index in 1..4 {
+            assert!(editor.layout.block(index).text.is_some());
+        }
+        let before = editor.layout.shape_counts();
+        editor.set_selected_text_range(0..text.len(), window, cx);
+        assert!((1..4).all(|index| editor.layout.block(index).text.is_some()));
+        let selection =
+            editor.selection_bounds_for_range(0..text.len(), window.bounds(), window, cx);
+        assert!(!selection.is_empty());
+        editor.set_selected_text_range(0..0, window, cx);
+        assert!(editor.layout.reshaped_since(&before).contains(&3));
+        assert_eq!(table.measurements.get(), 1);
+        assert!(editor.layout.block(1).text.is_none());
+        let before = editor.layout.shape_counts();
+        editor.replace_text_in_range(Some(at..at + 5), "substantially wider content", window, cx);
+        editor.set_selected_text_range(0..0, window, cx);
+        assert_eq!(editor.layout.table_for_test(1).measurements.get(), 1);
+        assert!(!std::rc::Rc::ptr_eq(
+            &editor.layout.table_for_test(1),
+            &table
+        ));
+        assert!(!editor.layout.reshaped_since(&before).contains(&6));
     });
 }
 

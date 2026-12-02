@@ -5,7 +5,11 @@ use gpui::{
     prelude::*, px, relative, size,
 };
 
-use crate::{Editor, keys::KEY_CONTEXT, layout::DecorationGeometry};
+use crate::{
+    Editor,
+    keys::KEY_CONTEXT,
+    layout::{DecorationGeometry, Replacement},
+};
 
 struct EditorElement(Entity<Editor>);
 
@@ -46,6 +50,7 @@ impl Element for EditorElement {
     ) -> Vec<Hitbox> {
         self.0.update(cx, |editor, cx| {
             editor.update_bounds(bounds, window, cx);
+            editor.load_images(cx);
             editor.link_hitboxes(window)
         })
     }
@@ -154,6 +159,25 @@ impl Editor {
                         let mut quad = fill(bounds, color);
                         quad.corner_radii = self.theme.chips.corner_radius.max(px(0.)).into();
                         window.paint_quad(quad);
+                    }
+                }
+            },
+        );
+        let replacement_viewport = Bounds::new(
+            point(bounds.left(), viewport.top()),
+            size(bounds.size.width, viewport.size.height),
+        );
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: replacement_viewport,
+            }),
+            |window| {
+                for index in visible.clone() {
+                    let block_origin = origin + point(px(0.), self.layout.top(index));
+                    match &self.layout.block(index).replacement {
+                        Some(Replacement::Grid(grid)) => grid.paint(block_origin, window, cx),
+                        Some(Replacement::Image(image)) => image.paint(block_origin, window),
+                        _ => {}
                     }
                 }
             },

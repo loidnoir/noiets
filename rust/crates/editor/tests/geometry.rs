@@ -1,10 +1,10 @@
-use editor::{Editor, EditorTheme, FontRole, PreviewOptions, init};
+use editor::{Editor, EditorEvent, EditorTheme, FontRole, ImageSource, PreviewOptions, init};
 use gpui::{
     ClipboardItem, Entity, EntityInputHandler, Focusable, FontFallbacks, FontWeight, Modifiers,
     MouseButton, MouseDownEvent, Pixels, PlatformTextSystem, Point, ScrollDelta, ScrollEvent,
     TestAppContext, TestDispatcher, TextRun, VisualTestContext, WindowTextSystem, point, px, size,
 };
-use std::sync::Arc;
+use std::{cell::RefCell, fs, path::PathBuf, rc::Rc, sync::Arc};
 
 fn main() {
     let text_system = gpui_platform::current_platform(true).text_system();
@@ -30,6 +30,10 @@ fn main() {
         preview_list_columns_and_rule_height,
         wrapped_list_reserves_only_the_first_row,
         chip_appearance_is_shared_and_theme_configurable,
+        table_grid_geometry_and_source_hits,
+        local_images_replace_source_and_emit_events,
+        loading_an_image_preserves_the_scrolled_block,
+        equal_code_band_padding,
         preview_draws_joined_quote_bars_and_wrapped_chips,
         hidden_caret_edges_survive_edit_and_undo,
         hidden_selection_endpoints_and_newline,
@@ -292,11 +296,11 @@ fn styled_block_geometry(cx: &mut TestAppContext) {
         assert!(rows[1].size.height > rows[0].size.height);
         assert_eq!(rows[1].top() - rows[0].bottom(), px(18.));
         assert_eq!(rows[2].top() - rows[1].bottom(), px(8.));
-        assert_eq!(rows[3].top() - rows[2].bottom(), px(20.));
+        assert_eq!(rows[3].top() - rows[2].bottom(), px(18.));
         assert_eq!(rows[3].left() - rows[2].left(), px(10.));
         assert_eq!(rows[3].left(), rows[4].left());
         assert_eq!(rows[4].bottom(), rows[5].top());
-        assert_eq!(rows[5].bottom(), rows[6].top());
+        assert_eq!(rows[6].top() - rows[5].bottom(), px(10.));
         let selection = editor.selection_bounds_for_range(0..53, bounds, window, cx);
         assert_eq!(selection.len(), rows.len());
         for (selected, row) in selection.iter().zip(rows) {
@@ -797,6 +801,350 @@ fn drag_reveal_does_not_reverse_selection(cx: &mut TestAppContext) {
         Modifiers::none(),
     );
     assert_eq!(head(&view, cx), 13);
+}
+
+fn table_grid_geometry_and_source_hits(cx: &mut TestAppContext) {
+    let text = "intro\n| H | Value |\n|---|---|\n| a longer column than the H | **猫** #Tag |\nend";
+    let (view, cx) = cx.add_window_view(|_, cx| Editor::new(text, EditorTheme::standard(cx), cx));
+    cx.simulate_resize(size(px(700.), px(260.)));
+    view.update_in(cx, |editor, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx)
+    });
+    cx.run_until_parked();
+    let utf16 = |at| text[..at].encode_utf16().count();
+    let h = text.find("H").unwrap();
+    let v = text.find("Value").unwrap();
+    let value = text.find("**猫**").unwrap();
+    let inside = text.find("猫").unwrap();
+    let position = view.update_in(cx, |editor, window, cx| {
+        let bounds = window.bounds();
+        let scale = window.scale_factor();
+        let mut at = |start| {
+            editor
+                .bounds_for_range(start..start, bounds, window, cx)
+                .unwrap()
+        };
+        let intro = at(0);
+        let header = at(h);
+        let delimiter = at(text.find("---").unwrap());
+        let body = at(value);
+        let value_header = at(v);
+        let hit = at(inside);
+        assert_eq!(header.size.height, px(30.));
+        assert_eq!(delimiter.size.height, px(4.));
+        assert_eq!(body.size.height, px(30.));
+        assert_eq!(header.left() - intro.left(), px(10.));
+        assert_eq!(body.left(), value_header.left());
+        let font = editor.theme().fonts.body.clone();
+        let wide = "a longer column than the H";
+        let width = window
+            .text_system()
+            .shape_line(
+                wide.into(),
+                font.size,
+                &[TextRun {
+                    len: wide.len(),
+                    font: font.font,
+                    ..Default::default()
+                }],
+                None,
+            )
+            .width;
+        assert!((body.left() - header.left() - width - px(26.)).abs() < px(0.01));
+        assert_eq!(
+            editor
+                .selection_bounds_for_range(
+                    h..utf16(text.find("\nend").unwrap()),
+                    bounds,
+                    window,
+                    cx
+                )
+                .len(),
+            0
+        );
+        let quads = window.painted_quads();
+        for (row, alpha, thickness) in [(header, 0.55, 1.5), (body, 0.25, 1.)] {
+            let quad = quads
+                .iter()
+                .find(|quad| quad.background == editor.palette().muted.opacity(alpha).into())
+                .unwrap();
+            assert_eq!(
+                quad.bounds.top().0,
+                ((row.top() + px(29.)).as_f32() * scale).round()
+            );
+            assert_eq!(quad.bounds.size.height.0, thickness * scale);
+            assert_eq!(
+                quad.bounds.left().0,
+                ((intro.left() + px(2.)).as_f32() * scale).round()
+            );
+        }
+        assert!(
+            quads
+                .iter()
+                .any(|quad| quad.background == editor.palette().primary.opacity(0.14).into())
+        );
+        point(hit.left(), body.top() + px(12.))
+    });
+    cx.simulate_keystrokes("down");
+    assert!((text.find('|').unwrap()..text.find("\n|---").unwrap()).contains(&head(&view, cx)));
+    assert_ne!(
+        view.update_in(cx, |editor, window, cx| editor
+            .bounds_for_range(h..h, window.bounds(), window, cx)
+            .unwrap()
+            .size
+            .height),
+        px(30.)
+    );
+    cx.simulate_keystrokes("cmd-up");
+    cx.simulate_click(position, Modifiers::none());
+    assert_eq!(head(&view, cx), inside);
+    cx.simulate_keystrokes("cmd-down up");
+    assert!(head(&view, cx) >= text.find("| a longer").unwrap());
+}
+
+struct TestImage(PathBuf);
+
+impl TestImage {
+    fn bmp(name: &str, width: usize, height: usize) -> Self {
+        let path = std::env::temp_dir().join(format!("noiets-{}-{name}.bmp", std::process::id()));
+        let stride = (width * 3).next_multiple_of(4);
+        let total = (54 + stride * height) as u32;
+        let mut data = vec![b'B', b'M'];
+        for n in [total, 0, 54, 40, width as u32, height as u32] {
+            data.extend(n.to_le_bytes());
+        }
+        data.extend([1, 0, 24, 0]);
+        data.resize(total as usize, 0);
+        fs::write(&path, data).unwrap();
+        Self(path)
+    }
+}
+
+impl Drop for TestImage {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn local_images_replace_source_and_emit_events(cx: &mut TestAppContext) {
+    let small = TestImage::bmp("small", 35, 20);
+    let large = TestImage::bmp("large", 1120, 1000);
+    let text = "intro\n![[small.bmp]]\n![large](large.bmp)\n![[broken.bmp]]\n![[unresolved.png]]\n![](https://test/image.png)\nend";
+    let (view, cx) = cx.add_window_view(|_, cx| Editor::new(text, EditorTheme::standard(cx), cx));
+    cx.simulate_resize(size(px(900.), px(720.)));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _sub = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&view, move |_, event: &EditorEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+    });
+    let first = text.find("![[small").unwrap();
+    let second = text.find("![large").unwrap();
+    let bad = text.find("![[broken").unwrap();
+    let remote = text.find("![](").unwrap();
+    cx.run_until_parked();
+    view.update_in(cx, |editor, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx);
+        assert!(
+            editor
+                .bounds_for_range(first..first + 1, window.bounds(), window, cx)
+                .unwrap()
+                .size
+                .width
+                > px(1.5)
+        );
+        let small = small.0.clone();
+        let large = large.0.clone();
+        editor.set_image_resolver(
+            Some(Arc::new(move |reference| match reference {
+                "small.bmp" => Some(ImageSource::Local(small.clone())),
+                "large.bmp" => Some(ImageSource::Local(large.clone())),
+                "broken.bmp" => Some(ImageSource::Local(small.join("missing"))),
+                r if r.starts_with("https://") => Some(ImageSource::Remote(r.into())),
+                _ => None,
+            })),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let (point_in_image, point_after_image) = view.update_in(cx, |editor, window, cx| {
+        let bounds = window.bounds();
+        let mut at = |index| {
+            editor
+                .bounds_for_range(index..index, bounds, window, cx)
+                .unwrap()
+        };
+        let intro = at(0);
+        let small = at(first);
+        let big = at(second);
+        assert_eq!(small.left(), intro.left());
+        assert_eq!(small.size.height, px(36.));
+        assert!((big.size.height - px(436.)).abs() < px(0.01));
+        assert_eq!(big.top(), small.bottom());
+        assert_eq!(at(bad).size.height, intro.size.height);
+        assert_eq!(at(remote).size.height, intro.size.height);
+        (
+            point(small.left() + px(34.), small.top() + px(10.)),
+            point(small.left() + px(38.), small.top() + px(10.)),
+        )
+    });
+    cx.simulate_click(point_in_image, Modifiers::none());
+    assert_eq!(head(&view, cx), 0);
+    assert_eq!(
+        *events.borrow(),
+        [EditorEvent::OpenImage {
+            reference: "small.bmp".into(),
+            source: ImageSource::Local(small.0.clone())
+        }]
+    );
+    cx.simulate_click(point_after_image, Modifiers::none());
+    assert!((first..second).contains(&head(&view, cx)));
+    let raw = view.update_in(cx, |editor, window, cx| {
+        editor
+            .bounds_for_range(first..first, window.bounds(), window, cx)
+            .unwrap()
+    });
+    assert_ne!(raw.size.height, px(36.));
+    cx.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position: raw.origin + point(px(2.), px(5.)),
+        click_count: 2,
+        ..Default::default()
+    });
+    cx.simulate_mouse_up(raw.origin, MouseButton::Left, Modifiers::none());
+    assert_eq!(events.borrow().len(), 2);
+    cx.simulate_keystrokes("cmd-up down");
+    assert!((first..second).contains(&head(&view, cx)));
+}
+
+fn loading_an_image_preserves_the_scrolled_block(cx: &mut TestAppContext) {
+    let image = TestImage::bmp("scroll", 200, 200);
+    let text = format!(
+        "start\n![[scroll.bmp]]\n{}anchor\n{}",
+        "line\n".repeat(10),
+        "line\n".repeat(20)
+    );
+    let (view, cx) = cx.add_window_view(|_, cx| Editor::new(&text, EditorTheme::standard(cx), cx));
+    cx.simulate_resize(size(px(700.), px(200.)));
+    cx.run_until_parked();
+    let at = text.find("anchor").unwrap();
+    let y = |cx: &mut VisualTestContext| {
+        view.update_in(cx, |editor, window, cx| {
+            editor
+                .bounds_for_range(at..at, window.bounds(), window, cx)
+                .unwrap()
+                .top()
+        })
+    };
+    cx.simulate_event(ScrollEvent {
+        position: point(px(100.), px(70.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(-240.))),
+        ..Default::default()
+    });
+    let before = y(cx);
+    assert!(before > px(28.) && before < px(160.));
+    view.update_in(cx, |editor, _, cx| {
+        let path = image.0.clone();
+        editor.set_image_resolver(
+            Some(Arc::new(move |_| Some(ImageSource::Local(path.clone())))),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(before, y(cx));
+}
+
+fn equal_code_band_padding(cx: &mut TestAppContext) {
+    for (language, closed, padding) in [
+        ("rs", true, 10.),
+        ("", true, 10.),
+        ("", false, 10.),
+        ("rs", true, 17.),
+    ] {
+        let text = format!(
+            "intro\n```{language}\n{}{}",
+            "x".repeat(42),
+            if closed { "\n```\nafter" } else { "" }
+        );
+        let body = text.find('x').unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            let mut theme = EditorTheme::standard(cx);
+            theme.code_block.padding = px(padding);
+            Editor::new(&text, theme, cx)
+        });
+        cx.simulate_resize(size(px(300.), px(380.)));
+        cx.run_until_parked();
+        let assert_padding = |cx: &mut VisualTestContext, active: bool| {
+            view.update_in(cx, |editor, window, cx| {
+                let bounds = window.bounds();
+                let x = editor.palette().code_background.into();
+                let quads = window.painted_quads();
+                let mut bands = quads
+                    .iter()
+                    .filter(|quad| quad.background == x)
+                    .map(|quad| quad.bounds)
+                    .collect::<Vec<_>>();
+                bands.sort_by_key(|bounds| bounds.top());
+                let scale = window.scale_factor();
+                let top = px(bands.first().unwrap().top().0 / scale);
+                let bottom = px(bands.last().unwrap().bottom().0 / scale);
+                let left = px(bands[0].left().0 / scale);
+                let width = px(bands[0].size.width.0 / scale);
+                let label = if active {
+                    6
+                } else if language.is_empty() {
+                    body
+                } else {
+                    9
+                };
+                let first = editor
+                    .bounds_for_range(label..label, bounds, window, cx)
+                    .unwrap();
+                let left_code = editor
+                    .bounds_for_range(body..body, bounds, window, cx)
+                    .unwrap();
+                let row_height = left_code.size.height;
+                let last = if active && closed {
+                    body + 43
+                } else {
+                    body + 41
+                };
+                let end = editor
+                    .bounds_for_range(last..last, bounds, window, cx)
+                    .unwrap();
+                let previous = editor.bounds_for_range(0..0, bounds, window, cx).unwrap();
+                assert_eq!(top - previous.bottom(), px(8.));
+                assert_eq!(first.top() - top, px(padding));
+                assert_eq!(bottom - end.bottom(), px(padding));
+                assert_eq!(left_code.left() - left, px(padding));
+                let mono = &editor.theme().fonts.code;
+                let sys = window.text_system();
+                let advance = sys.layout_width(sys.resolve_font(&mono.font), mono.size, 'x');
+                let per_row = ((width - px(padding * 2.)) / advance).floor() as usize;
+                assert!(per_row < 42);
+                let last_on_row = editor
+                    .bounds_for_range(body + per_row - 1..body + per_row - 1, bounds, window, cx)
+                    .unwrap();
+                let wrap = editor
+                    .bounds_for_range(body + per_row..body + per_row, bounds, window, cx)
+                    .unwrap();
+                assert_eq!(last_on_row.top(), left_code.top());
+                assert_eq!(wrap.left() - left, px(padding));
+                assert_eq!(wrap.top() - left_code.top(), row_height);
+                (left, width, bottom - top, row_height)
+            })
+        };
+        let rendered = assert_padding(cx, false);
+        view.update_in(cx, |editor, window, cx| {
+            editor.set_selected_text_range(body..body, window, cx)
+        });
+        cx.run_until_parked();
+        let raw = assert_padding(cx, true);
+        assert_eq!((rendered.0, rendered.1), (raw.0, raw.1));
+        let visible_fences = usize::from(language.is_empty()) + usize::from(closed);
+        assert_eq!(raw.2 - rendered.2, raw.3 * visible_fences);
+    }
 }
 
 fn caret(view: &Entity<Editor>, cx: &mut VisualTestContext) -> Point<Pixels> {

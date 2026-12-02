@@ -30,7 +30,14 @@ pub enum LinkKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorEvent {
-    OpenLink { kind: LinkKind, target: String },
+    OpenLink {
+        kind: LinkKind,
+        target: String,
+    },
+    OpenImage {
+        reference: String,
+        source: crate::ImageSource,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -197,6 +204,9 @@ pub(crate) struct DisplayMap {
 }
 
 impl DisplayMap {
+    pub fn collapsed(len: usize) -> Self {
+        Self::new(std::iter::once(0..len).collect())
+    }
     fn new(mut ranges: Vec<Range<usize>>) -> Self {
         ranges.sort_unstable_by_key(|range| range.start);
         let mut hidden = Vec::<Range<usize>>::new();

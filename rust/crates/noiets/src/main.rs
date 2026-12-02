@@ -1,10 +1,19 @@
-use std::{cell::RefCell, env, fs, path::PathBuf, process::ExitCode};
+mod image_paths;
 
-use editor::{Editor, EditorEvent, EditorTheme, LinkKind, TagColourStore};
+use std::{
+    cell::RefCell,
+    env, fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+};
+
+use editor::{Editor, EditorEvent, EditorTheme, ImageSource, LinkKind, TagColourStore};
 use gpui::{
     App, AppContext, Bounds, Focusable, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
     WindowOptions, actions, px, size,
 };
+use image_paths::{ImagePaths, file_url};
 
 actions!(noiets, [Quit]);
 
@@ -14,7 +23,27 @@ Unicode is welcome here: 🙂 👩🏽‍💻 🌱. 中文也可以输入。日�
 Open a UTF-8 file by passing its path on the command line. Edits stay in memory; this demo does not save anything.";
 
 fn main() -> ExitCode {
-    let (text, title) = if let Some(path) = env::args_os().nth(1).map(PathBuf::from) {
+    let mut args = env::args_os().skip(1);
+    let (mut note, mut vault) = (None, None);
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--vault") if vault.is_none() => {
+                let Some(dir) = args.next() else {
+                    return usage();
+                };
+                vault = Some(PathBuf::from(dir));
+            }
+            Some(arg) if arg.starts_with('-') => return usage(),
+            _ if note.is_none() => note = Some(PathBuf::from(arg)),
+            _ => return usage(),
+        }
+    }
+    let folder = note
+        .as_ref()
+        .and_then(|path| path.parent())
+        .map(Path::to_owned);
+    let paths = ImagePaths::new(folder, vault);
+    let (text, title) = if let Some(path) = note {
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
             Err(error) => {
@@ -58,17 +87,31 @@ fn main() -> ExitCode {
                         Some(Box::new(move |name| tags.borrow_mut().colour(name))),
                         cx,
                     );
+                    editor.set_image_resolver(
+                        Some(Arc::new(move |reference| paths.resolve(reference))),
+                        cx,
+                    );
                     editor
                 });
-                cx.subscribe(&editor, |_, event: &EditorEvent, cx| {
-                    let EditorEvent::OpenLink { kind, target } = event;
-                    if *kind == LinkKind::Url
-                        && (target.starts_with("https://") || target.starts_with("http://"))
-                    {
-                        cx.open_url(target);
-                    } else {
-                        println!("{kind:?}: {target}");
+                cx.subscribe(&editor, |_, event: &EditorEvent, cx| match event {
+                    EditorEvent::OpenLink {
+                        kind: LinkKind::Url,
+                        target,
+                    } if is_http(target) => cx.open_url(target),
+                    EditorEvent::OpenLink { kind, target } => println!("{kind:?}: {target}"),
+                    EditorEvent::OpenImage {
+                        source: ImageSource::Local(path),
+                        ..
+                    } => {
+                        if let Some(url) = file_url(path) {
+                            cx.open_url(&url);
+                        }
                     }
+                    EditorEvent::OpenImage {
+                        source: ImageSource::Remote(url),
+                        ..
+                    } if is_http(url) => cx.open_url(url),
+                    EditorEvent::OpenImage { .. } => {}
                 })
                 .detach();
                 window.focus(&editor.focus_handle(cx), cx);
@@ -79,4 +122,13 @@ fn main() -> ExitCode {
         cx.activate(true);
     });
     ExitCode::SUCCESS
+}
+
+fn usage() -> ExitCode {
+    eprintln!("usage: noiets [--vault <dir>] [note]");
+    ExitCode::FAILURE
+}
+
+fn is_http(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
 }

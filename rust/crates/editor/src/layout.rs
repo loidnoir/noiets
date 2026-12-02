@@ -8,9 +8,11 @@ use gpui::{
 
 use crate::{
     EditorPalette, EditorTheme, TagColourProvider,
+    images::{ImageRow, Images},
     preview::{BlockDecoration, DisplayMap, Link, PreviewOptions},
     shaped::{BlockShaper, RowEdge, ShapedBlock, baseline},
-    style::{Document, Face, Presentation},
+    style::{CodeBand, Document, Face, Presentation},
+    table::{self, GridRow},
 };
 
 #[derive(Clone, Copy, Default)]
@@ -43,6 +45,8 @@ fn symmetric_difference(a: Range<usize>, b: Range<usize>) -> [Range<usize>; 2] {
     [edges[0]..edges[1], edges[2]..edges[3]]
 }
 
+const CODE_GAP: Pixels = px(8.);
+
 struct VisualRow {
     block: usize,
     row: usize,
@@ -71,16 +75,35 @@ pub(crate) struct LayoutCache {
 
 pub(crate) struct TextBlock {
     pub text: Option<ShapedBlock>,
+    pub replacement: Option<Replacement>,
     geometry: SourceGeometry,
     #[cfg(test)]
     shape_count: usize,
-    opens_band: bool,
+    code_band: Option<CodeBand>,
     raw: bool,
     decoration: BlockDecoration,
     links_meta: Vec<Link>,
     chips: Vec<Placed<Hsla>>,
     links: Vec<Placed<usize>>,
     marker: Option<DecorationGeometry>,
+}
+
+pub(crate) enum Replacement {
+    Grid(GridRow),
+    TableDelimiter,
+    FencePadding { height: Pixels, indent: Pixels },
+    Image(ImageRow),
+}
+
+impl Replacement {
+    fn height(&self) -> Pixels {
+        match self {
+            Self::Grid(_) => table::ROW_HEIGHT,
+            Self::TableDelimiter => table::DELIMITER_HEIGHT,
+            Self::FencePadding { height, .. } => *height,
+            Self::Image(image) => image.height(),
+        }
+    }
 }
 
 struct SourceGeometry {
@@ -171,6 +194,7 @@ pub(crate) struct LayoutStyle<'a> {
     pub palette: EditorPalette,
     pub options: PreviewOptions,
     pub tag_colours: Option<&'a TagColourProvider>,
+    pub images: &'a Images,
 }
 
 #[derive(Clone)]
@@ -193,6 +217,42 @@ impl<'a> SourceLine<'a> {
 }
 
 impl TextBlock {
+    fn replace(replacement: Replacement, source: &SourceLine<'_>) -> Self {
+        let height = replacement.height();
+        let indent = if let Replacement::FencePadding { indent, .. } = &replacement {
+            *indent
+        } else {
+            px(0.)
+        };
+        let map = if matches!(replacement, Replacement::Grid(_)) {
+            DisplayMap::default()
+        } else {
+            DisplayMap::collapsed(source.range.len())
+        };
+        Self {
+            text: None,
+            replacement: Some(replacement),
+            geometry: SourceGeometry {
+                height,
+                row_height: height,
+                before: px(0.),
+                indent,
+                first_indent: px(0.),
+                map,
+                rows: Rows::Replacement,
+            },
+            #[cfg(test)]
+            shape_count: 0,
+            code_band: None,
+            raw: false,
+            decoration: BlockDecoration::None,
+            links_meta: Vec::new(),
+            links: Vec::new(),
+            chips: Vec::new(),
+            marker: None,
+        }
+    }
+
     fn shape(
         source: SourceLine<'_>,
         width: Pixels,
@@ -202,15 +262,34 @@ impl TextBlock {
         tag_colours: Option<&TagColourProvider>,
     ) -> Self {
         let theme = shaper.theme;
+        let padding = theme.code_block.padding.max(px(0.));
+        let code_band = presentation.code_band;
         let (before, after) = match presentation.base {
             Face::Heading(level) => {
                 let heading = &theme.fonts.headings[level - 1];
                 (heading.spacing_before, heading.spacing_after)
             }
-            _ if presentation.opens_band => (px(20.), px(0.)),
-            _ if presentation.code => (px(0.), px(0.)),
+            _ if let Some(band) = code_band => (
+                if band.top { CODE_GAP + padding } else { px(0.) },
+                if band.bottom { padding } else { px(0.) },
+            ),
             _ => (px(0.), theme.paragraph_spacing),
         };
+        if let Some(band) = code_band
+            && !raw
+            && band.fence
+            && !band.label
+        {
+            let mut block = Self::replace(
+                Replacement::FencePadding {
+                    height: before + after,
+                    indent: padding,
+                },
+                &source,
+            );
+            block.code_band = code_band;
+            return block;
+        }
         let decoration = presentation.preview.decoration;
         let list_inset = if matches!(
             decoration,
@@ -223,8 +302,8 @@ impl TextBlock {
         } else {
             px(0.)
         };
-        let indent = if presentation.code {
-            px(10.)
+        let indent = if code_band.is_some() {
+            padding
         } else if matches!(decoration, BlockDecoration::Quote) {
             list_inset
         } else {
@@ -261,7 +340,7 @@ impl TextBlock {
             let (text, wraps, row_height) = shaper.shape(
                 source.buffer,
                 source.range.start,
-                (width - indent).max(px(1.)),
+                (width - indent - if code_band.is_some() { padding } else { px(0.) }).max(px(1.)),
                 &presentation,
                 list_inset,
                 first_indent,
@@ -293,10 +372,11 @@ impl TextBlock {
         };
         let mut block = Self {
             text,
+            replacement: None,
             geometry,
             #[cfg(test)]
             shape_count: 0,
-            opens_band: presentation.opens_band,
+            code_band,
             raw,
             decoration,
             links_meta: presentation.preview.links,
@@ -677,6 +757,7 @@ impl LayoutCache {
             palette,
             options,
             tag_colours,
+            images,
         } = style;
         let request = (core.selection(), options, self.freeze_active);
         let version = core.version();
@@ -690,15 +771,16 @@ impl LayoutCache {
         let structure_changed = if self.scanned_version != Some(version) {
             let changed = if self.scanned_version.replace(version).is_none() {
                 self.document = Document::new(buffer.text());
-                0..buffer.line_count()
+                (0..buffer.line_count(), Vec::new())
             } else {
                 self.document.update(buffer.text(), &edits)
             };
             debug_assert_eq!(self.document.line_count(), buffer.line_count());
             changed
         } else {
-            0..0
+            (0..0, Vec::new())
         };
+        let (structure_changed, table_changes) = structure_changed;
         self.active_request = Some(request);
         let active = if self.freeze_active || !active_changed {
             self.active.clone()
@@ -759,13 +841,23 @@ impl LayoutCache {
                     self.dirty.extend_from_slice(candidates);
                 }
             }
+            self.dirty.extend(
+                table_changes
+                    .into_iter()
+                    .filter(|index| !active.contains(index)),
+            );
             if !structure_changed.is_empty() {
-                let next = structure_changed.end;
+                let edges = [
+                    structure_changed.start.saturating_sub(1),
+                    structure_changed.end,
+                ];
                 self.dirty.extend(structure_changed);
-                if let Some(Some(block)) = self.blocks.get(next)
-                    && block.opens_band != self.document.opens_band(next)
-                {
-                    self.invalidate_block(next);
+                for edge in edges {
+                    if let Some(Some(block)) = self.blocks.get(edge)
+                        && block.code_band != self.document.code_band(edge)
+                    {
+                        self.invalidate_block(edge);
+                    }
                 }
             }
         }
@@ -783,14 +875,33 @@ impl LayoutCache {
         };
         for index in self.dirty.drain(..) {
             let slot = &mut self.blocks[index];
-            let block = TextBlock::shape(
-                SourceLine::new(buffer, index),
-                width,
-                self.document.presentation(index, active.contains(&index)),
-                active.contains(&index),
-                &shaper,
-                tag_colours,
-            );
+            let source = SourceLine::new(buffer, index);
+            let raw = active.contains(&index);
+            let replacement = if raw {
+                None
+            } else if let Some((table, row)) = self.document.table_row(index) {
+                Some(
+                    GridRow::shape(table, row, &shaper, tag_colours)
+                        .map_or(Replacement::TableDelimiter, Replacement::Grid),
+                )
+            } else {
+                self.document
+                    .image(index)
+                    .and_then(|reference| images.ready(reference))
+                    .map(|image| Replacement::Image(ImageRow::new(image.clone())))
+            };
+            let block = if let Some(replacement) = replacement {
+                TextBlock::replace(replacement, &source)
+            } else {
+                TextBlock::shape(
+                    source,
+                    width,
+                    self.document.presentation(index, raw),
+                    raw,
+                    &shaper,
+                    tag_colours,
+                )
+            };
             #[cfg(test)]
             let block = {
                 self.shape_count += 1;
@@ -827,6 +938,56 @@ impl LayoutCache {
         {
             self.top_writes += self.blocks.len() - index;
         }
+    }
+
+    #[cfg(test)]
+    pub fn table_for_test(&self, index: usize) -> std::rc::Rc<table::Table> {
+        self.document.table(index).unwrap().clone()
+    }
+
+    pub fn image_references(&self) -> impl Iterator<Item = &str> {
+        self.document.image_references()
+    }
+
+    pub fn image_reference(&self, index: usize) -> Option<&str> {
+        self.document.image(index)
+    }
+
+    pub fn invalidate_images(&mut self) {
+        for reference in self.document.image_references() {
+            self.dirty.extend(self.document.image_lines(reference));
+        }
+    }
+
+    pub fn image_loaded(&mut self, reference: &str) {
+        self.dirty.extend(
+            self.document
+                .image_lines(reference)
+                .iter()
+                .copied()
+                .filter(|index| !self.active.contains(index)),
+        );
+    }
+
+    pub fn image_at(&self, position: Point<Pixels>, double: bool) -> Option<&str> {
+        if position.y < px(0.) || position.y >= self.height() {
+            return None;
+        }
+        let row = self.row_at_y(position.y, None);
+        let top = self.top(row.block);
+        if position.y < top || position.y >= self.top(row.block + 1) {
+            return None;
+        }
+        let at = position - point(px(0.), top);
+        if !double {
+            let Some(Replacement::Image(image)) = &self.block(row.block).replacement else {
+                return None;
+            };
+            if !image.bounds.contains(&at) || self.active.contains(&row.block) {
+                return None;
+            }
+        }
+        self.image_reference(row.block)
     }
 
     pub fn active_lines(&self) -> &Range<usize> {
@@ -943,11 +1104,12 @@ impl LayoutCache {
 
     pub fn caret_bounds(&self, buffer: &Buffer, hit: Hit) -> Bounds<Pixels> {
         let row = self.row_for_offset(buffer, hit);
-        let mut bounds = self.block(row.block).geometry.caret_bounds(
-            &SourceLine::new(buffer, row.block),
-            row.row,
-            hit.offset,
-        );
+        let block = self.block(row.block);
+        let source = SourceLine::new(buffer, row.block);
+        let mut bounds = block.geometry.caret_bounds(&source, row.row, hit.offset);
+        if let Some(Replacement::Grid(grid)) = &block.replacement {
+            bounds.origin.x = grid.x_for_column(hit.offset.saturating_sub(source.range.start));
+        }
         bounds.origin.y += self.top(row.block);
         bounds
     }
@@ -1012,9 +1174,15 @@ impl LayoutCache {
     }
 
     fn hit_row(&self, buffer: &Buffer, row: VisualRow, x: Pixels, nearest: bool) -> Hit {
-        self.block(row.block)
-            .geometry
-            .hit(&SourceLine::new(buffer, row.block), row.row, x, nearest)
+        let block = self.block(row.block);
+        let source = SourceLine::new(buffer, row.block);
+        if let Some(Replacement::Grid(grid)) = &block.replacement {
+            return Hit {
+                offset: buffer.clip(source.range.start + grid.nearest_column(x)),
+                affinity: Affinity::Downstream,
+            };
+        }
+        block.geometry.hit(&source, row.row, x, nearest)
     }
 
     pub fn hit(&self, buffer: &Buffer, position: Point<Pixels>, nearest: bool) -> Hit {
@@ -1047,9 +1215,12 @@ impl LayoutCache {
         range: Range<usize>,
         newline: bool,
     ) -> impl Iterator<Item = Bounds<Pixels>> + use<'a> {
-        self.block(index)
+        let block = self.block(index);
+        let selectable = block.replacement.is_none();
+        block
             .geometry
             .fragments(SourceLine::new(buffer, index), range, newline)
+            .filter(move |_| selectable)
             .map(move |mut bounds| {
                 bounds.origin.y += self.top(index);
                 bounds
@@ -1150,12 +1321,8 @@ impl LayoutCache {
         index: usize,
         width: Pixels,
     ) -> Option<(Bounds<Pixels>, Corners<Pixels>)> {
-        if !self.document.is_code(index) {
-            return None;
-        }
-        let top = self.document.opens_band(index);
-        let bottom = !self.document.is_code(index + 1);
-        let gap = if top { px(8.) } else { px(0.) };
+        let CodeBand { top, bottom, .. } = self.block(index).code_band?;
+        let gap = if top { CODE_GAP } else { px(0.) };
         let top_radius = if top { px(4.) } else { px(0.) };
         let bottom_radius = if bottom { px(4.) } else { px(0.) };
         Some((
@@ -1174,7 +1341,7 @@ impl LayoutCache {
 
     #[cfg(test)]
     pub fn is_code(&self, index: usize) -> bool {
-        self.document.is_code(index)
+        self.document.code_band(index).is_some()
     }
 
     #[cfg(test)]
@@ -1205,7 +1372,9 @@ impl LayoutCache {
                 .geometry
                 .map
                 .visible_text(&buffer.slice(buffer.line_range(index)));
-            assert_eq!(block.text.as_ref().map_or("", ShapedBlock::source), display);
+            if block.replacement.is_none() {
+                assert_eq!(block.text.as_ref().map_or("", ShapedBlock::source), display);
+            }
             assert_eq!(self.top(index), y);
             y += block.geometry.height;
         }
