@@ -28,7 +28,9 @@ pub use fonts::{EditorFonts, FontRole, HeadingRole};
 pub use images::{ImageResolver, ImageSource};
 pub use preview::{EditorEvent, LinkKind, PreviewOptions};
 pub use tags::TagColourStore;
-pub use theme::{ChipAppearance, CodeBlockAppearance, EditorPalette, EditorTheme};
+pub use theme::{
+    ChipAppearance, CodeBlockAppearance, EditorPalette, EditorTheme, TagChipAppearance,
+};
 
 pub type TagColourProvider = Box<dyn Fn(&str) -> Hsla>;
 
@@ -46,7 +48,6 @@ pub struct Editor {
     tag_colour_provider: Option<TagColourProvider>,
     pending_link: Option<(usize, preview::Link)>,
     images: images::Images,
-    image_scan: Option<u64>,
     pending_images: Vec<String>,
     appearance: WindowAppearance,
     line_height: Pixels,
@@ -65,6 +66,11 @@ pub struct Editor {
 impl Editor {
     pub fn new(text: &str, theme: EditorTheme, cx: &mut Context<Self>) -> Self {
         let line_height = theme.body_line_height(cx.text_system());
+        cx.on_release(|editor, cx| {
+            editor.images.clear();
+            editor.images.release(None, cx);
+        })
+        .detach();
         Self {
             core: EditorCore::new(text),
             theme,
@@ -72,7 +78,6 @@ impl Editor {
             tag_colour_provider: None,
             pending_link: None,
             images: Default::default(),
-            image_scan: None,
             pending_images: Vec::new(),
             appearance: cx.window_appearance(),
             line_height,
@@ -224,6 +229,26 @@ impl Editor {
         )
     }
 
+    fn replacement_viewport(&self, viewport: Bounds<Pixels>) -> Bounds<Pixels> {
+        self.bounds.map_or(viewport, |bounds| {
+            Bounds::new(
+                point(bounds.left(), viewport.top()),
+                size(bounds.size.width, viewport.size.height),
+            )
+        })
+    }
+
+    fn line_viewport(&self, index: usize, viewport: Bounds<Pixels>) -> Bounds<Pixels> {
+        if matches!(
+            self.layout.block(index).replacement,
+            Some(layout::Replacement::Grid(_))
+        ) {
+            self.replacement_viewport(viewport)
+        } else {
+            viewport
+        }
+    }
+
     fn content_origin(&self, viewport: Bounds<Pixels>) -> Point<Pixels> {
         viewport.origin - point(px(0.), self.scroll)
     }
@@ -262,7 +287,9 @@ impl Editor {
             }
             let anchor = if !self.dragging
                 && !self.pending_images.is_empty()
-                && !self.layout.width_changed(width)
+                && self
+                    .layout
+                    .can_anchor_images(&self.core, self.preview_options, width)
             {
                 self.layout
                     .intersecting_blocks(self.scroll..self.scroll + viewport.size.height)
@@ -412,23 +439,23 @@ impl Editor {
         };
         let relative = event.position - self.content_origin(viewport);
         self.pending_link = None;
-        if matches!(event.click_count, 1 | 2)
-            && !event.modifiers.shift
+        if (event.click_count == 2 || event.click_count == 1 && !event.modifiers.shift)
             && event.position.y >= viewport.top()
             && event.position.y < viewport.bottom()
-            && let Some(reference) = self.layout.image_at(relative, event.click_count == 2)
-            && let Some(source) = self.images.source(reference)
+            && let Some(reference) = self
+                .layout
+                .image_at(relative, event.click_count == 2)
+                .map(str::to_owned)
+            && self.open_image(reference, cx)
         {
-            cx.emit(EditorEvent::OpenImage {
-                reference: reference.to_owned(),
-                source: source.clone(),
-            });
             return;
         }
         if event.click_count == 1
             && !event.modifiers.shift
-            && viewport.contains(&event.position)
             && let Some((index, link)) = self.layout.link_at(relative)
+            && self
+                .line_viewport(index, viewport)
+                .contains(&event.position)
         {
             self.dragging = false;
             self.pending_link = Some((index, link.clone()));
@@ -481,11 +508,12 @@ impl Editor {
 
     fn finish_link(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some((index, link)) = self.pending_link.take()
-            && let Some(viewport) = self.viewport().filter(|view| view.contains(&position))
+            && let Some(viewport) = self.viewport()
             && self
                 .layout
                 .link_at(position - self.content_origin(viewport))
                 == Some((index, &link))
+            && self.line_viewport(index, viewport).contains(&position)
         {
             cx.emit(EditorEvent::OpenLink {
                 kind: link.kind,

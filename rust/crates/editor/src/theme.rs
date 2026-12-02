@@ -59,7 +59,6 @@ fn gray(white: f32) -> Rgba {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChipAppearance {
-    pub tag_opacity: f32,
     pub corner_radius: Pixels,
     pub horizontal_padding: Pixels,
     pub height_inset: Pixels,
@@ -68,10 +67,24 @@ pub struct ChipAppearance {
 impl Default for ChipAppearance {
     fn default() -> Self {
         Self {
-            tag_opacity: 0.14,
             corner_radius: px(2.),
             horizontal_padding: px(1.),
             height_inset: px(3.),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TagChipAppearance {
+    pub geometry: ChipAppearance,
+    pub opacity: f32,
+}
+
+impl Default for TagChipAppearance {
+    fn default() -> Self {
+        Self {
+            geometry: ChipAppearance::default(),
+            opacity: 0.14,
         }
     }
 }
@@ -92,7 +105,8 @@ pub struct EditorTheme {
     pub light: EditorPalette,
     pub dark: EditorPalette,
     pub fonts: EditorFonts,
-    pub chips: ChipAppearance,
+    pub tag_chip: TagChipAppearance,
+    pub inline_code_chip: ChipAppearance,
     pub code_block: CodeBlockAppearance,
     pub line_spacing: Pixels,
     pub paragraph_spacing: Pixels,
@@ -107,7 +121,8 @@ impl EditorTheme {
             light: EditorPalette::standard(false),
             dark: EditorPalette::standard(true),
             fonts: EditorFonts::standard(cx.text_system()),
-            chips: ChipAppearance::default(),
+            tag_chip: TagChipAppearance::default(),
+            inline_code_chip: ChipAppearance::default(),
             code_block: CodeBlockAppearance::default(),
             line_spacing: px(3.5),
             paragraph_spacing: px(0.),

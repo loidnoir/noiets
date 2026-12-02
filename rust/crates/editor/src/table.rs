@@ -1,5 +1,6 @@
 use std::{cell::RefCell, ops::Range, sync::Arc};
 
+use editor_core::Buffer;
 use gpui::{
     App, Bounds, ContentMask, FontWeight, Pixels, Point, ShapedLine, TextAlign, TextRun, Window,
     fill, point, px, size,
@@ -7,7 +8,8 @@ use gpui::{
 use markdown::{TokenKind, inline_tokens};
 
 use crate::{
-    EditorPalette, FontRole, TagColourProvider, shaped::BlockShaper, theme::ChipAppearance,
+    EditorPalette, FontRole, LinkKind, TagChipAppearance, TagColourProvider, preview::Link,
+    shaped::BlockShaper,
 };
 
 #[derive(Debug, Hash, PartialEq, Eq)]
@@ -59,9 +61,15 @@ pub(crate) fn whitespace(ch: char) -> bool {
 
 pub(crate) struct Table {
     pub rows: Vec<TableRow>,
-    columns: RefCell<Option<(FontRole, Arc<[Pixels]>)>>,
+    columns: RefCell<Option<(FontRole, Columns)>>,
     #[cfg(test)]
     pub measurements: std::cell::Cell<usize>,
+}
+
+#[derive(Clone)]
+struct Columns {
+    widths: Arc<[Pixels]>,
+    total: Pixels,
 }
 
 impl Table {
@@ -81,13 +89,13 @@ impl Table {
         )
     }
 
-    fn columns(&self, shaper: &BlockShaper<'_>) -> Arc<[Pixels]> {
+    fn columns(&self, shaper: &BlockShaper<'_>) -> Columns {
         let font = &shaper.theme.fonts.body;
         let mut cache = self.columns.borrow_mut();
-        if let Some((role, widths)) = &*cache
+        if let Some((role, columns)) = &*cache
             && role == font
         {
-            return widths.clone();
+            return columns.clone();
         }
         let mut widths = Vec::new();
         for row in &self.rows {
@@ -103,9 +111,12 @@ impl Table {
         }
         #[cfg(test)]
         self.measurements.set(self.measurements.get() + 1);
-        let widths: Arc<[Pixels]> = widths.into();
-        *cache = Some((font.clone(), widths.clone()));
-        widths
+        let columns = Columns {
+            total: widths.iter().sum::<Pixels>().max(px(120.)),
+            widths: widths.into(),
+        };
+        *cache = Some((font.clone(), columns.clone()));
+        columns
     }
 }
 
@@ -123,7 +134,14 @@ struct GridCell {
     range: Range<usize>,
     rect: Bounds<Pixels>,
     line: ShapedLine,
-    chips: Vec<(Bounds<Pixels>, gpui::Hsla)>,
+    chips: Vec<CellChip>,
+}
+
+struct CellChip {
+    bounds: Bounds<Pixels>,
+    color: gpui::Hsla,
+    link: Link,
+    text_bounds: Bounds<Pixels>,
 }
 
 impl GridRow {
@@ -137,7 +155,7 @@ impl GridRow {
             return None;
         };
         let header = index == 0 && table.has_header();
-        let widths = table.columns(shaper);
+        let columns = table.columns(shaper);
         let mut role = shaper.theme.fonts.body.clone();
         role.size = (role.size - px(1.)).max(px(1.));
         if header {
@@ -147,13 +165,16 @@ impl GridRow {
         let color = if header {
             palette.editor_text
         } else {
-            palette.editor_text.opacity(0.92)
+            gpui::Hsla {
+                a: 0.92,
+                ..palette.editor_text
+            }
         };
-        let appearance = shaper.theme.chips;
+        let appearance = shaper.theme.tag_chip;
         let mut x = px(2.);
         let cells = cells
             .iter()
-            .zip(widths.iter())
+            .zip(columns.widths.iter())
             .map(|(cell, &width)| {
                 let rect = Bounds::new(point(x + px(8.), px(6.)), size(width - px(20.), px(20.)));
                 x += width;
@@ -171,28 +192,70 @@ impl GridRow {
             cells,
             hairline: Bounds::new(
                 point(px(2.), px(29.)),
-                size(
-                    widths.iter().sum::<Pixels>().max(px(120.)),
-                    px(if header { 1.5 } else { 1. }),
-                ),
+                size(columns.total, px(if header { 1.5 } else { 1. })),
             ),
-            hairline_ink: palette.muted.opacity(if header { 0.55 } else { 0.25 }),
-            chip_radius: appearance.corner_radius.max(px(0.)),
+            hairline_ink: gpui::Hsla {
+                a: if header { 0.55 } else { 0.25 },
+                ..palette.muted
+            },
+            chip_radius: appearance.geometry.corner_radius.max(px(0.)),
         })
     }
 
-    pub fn nearest_column(&self, x: Pixels) -> usize {
+    pub fn nearest_offset(&self, buffer: &Buffer, start: usize, x: Pixels, nearest: bool) -> usize {
         let index = self
             .cells
             .partition_point(|cell| cell.rect.right() + px(12.) <= x);
         let Some(cell) = self.cells.get(index).or_else(|| self.cells.last()) else {
-            return 0;
+            return start;
         };
-        cell.range.start
-            + cell
-                .line
-                .closest_index_for_x(x - cell.rect.left())
-                .min(cell.line.len())
+        let start = start + cell.range.start;
+        let end = buffer.clip(start + cell.line.len());
+        let x = (x - cell.rect.left()).min(cell.rect.size.width);
+        let Some(column) = cell.line.index_for_x(x) else {
+            return if nearest || end == start {
+                end
+            } else {
+                buffer.prev_grapheme_boundary(end)
+            };
+        };
+        let leading = buffer.clip(start + column).min(end);
+        if !nearest || leading == end {
+            return leading;
+        }
+        let trailing = buffer.next_grapheme_boundary(leading).min(end);
+        let left = cell.line.x_for_index(leading.saturating_sub(start));
+        let right = cell
+            .line
+            .x_for_index(trailing.saturating_sub(start))
+            .min(cell.rect.size.width);
+        if x - left > right - x {
+            trailing
+        } else {
+            leading
+        }
+    }
+
+    pub fn fragments(&self, range: Range<usize>) -> impl Iterator<Item = Bounds<Pixels>> {
+        self.cells.iter().filter_map(move |cell| {
+            let start = range.start.max(cell.range.start);
+            let end = range.end.min(cell.range.start + cell.line.len());
+            if start >= end {
+                return None;
+            }
+            let x = |at| {
+                cell.line
+                    .x_for_index(at - cell.range.start)
+                    .min(cell.rect.size.width)
+            };
+            let (left, right) = (x(start), x(end));
+            (left < right).then(|| {
+                Bounds::new(
+                    cell.rect.origin + point(left, px(0.)),
+                    size(right - left, cell.rect.size.height),
+                )
+            })
+        })
     }
 
     pub fn x_for_column(&self, column: usize) -> Pixels {
@@ -209,16 +272,24 @@ impl GridRow {
                     + cell
                         .line
                         .x_for_index(column.saturating_sub(cell.range.start))
+                        .min(cell.rect.size.width)
             })
+    }
+
+    pub fn links(&self) -> impl Iterator<Item = (&Link, Bounds<Pixels>)> {
+        self.cells
+            .iter()
+            .flat_map(|cell| cell.chips.iter().map(|chip| (&chip.link, chip.text_bounds)))
     }
 
     pub fn paint(&self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
         for cell in &self.cells {
             let mut rect = cell.rect;
             rect.origin += origin;
-            for &(mut bounds, color) in &cell.chips {
+            for chip in &cell.chips {
+                let mut bounds = chip.bounds;
                 bounds.origin += origin;
-                let mut quad = fill(bounds, color);
+                let mut quad = fill(bounds, chip.color);
                 quad.corner_radii = self.chip_radius.into();
                 window.paint_quad(quad);
             }
@@ -240,9 +311,9 @@ fn cell_chips(
     line: &ShapedLine,
     rect: Bounds<Pixels>,
     palette: EditorPalette,
-    appearance: ChipAppearance,
+    appearance: TagChipAppearance,
     provider: Option<&TagColourProvider>,
-) -> Vec<(Bounds<Pixels>, gpui::Hsla)> {
+) -> Vec<CellChip> {
     let tokens = inline_tokens(&cell.text, 0..cell.text.len());
     tokens
         .iter()
@@ -258,24 +329,39 @@ fn cell_chips(
                 return None;
             }
             let left = line.x_for_index(start);
-            let width = line.x_for_index(token.range.end.min(line.len())) - left;
-            let padding = appearance.horizontal_padding.max(px(0.));
+            let width = line
+                .x_for_index(token.range.end.min(line.len()))
+                .min(rect.size.width)
+                - left;
+            if width <= px(0.) {
+                return None;
+            }
+            let padding = appearance.geometry.horizontal_padding.max(px(0.));
             let row = (line.ascent + line.descent).ceil().max(px(1.));
-            let height = (row - appearance.height_inset).clamp(px(1.), row);
+            let height = (row + appearance.geometry.height_inset).max(px(1.));
             let bounds = Bounds::new(
                 rect.origin + point(left - padding, (row - height) / 2.),
                 size(width.max(px(1.)) + padding * 2., height),
             );
-            let color = provider.map_or(palette.primary, |provider| {
-                provider(&cell.text[token.range.clone()].to_lowercase())
-            });
-            Some((
+            let target = &cell.text[token.range.clone()];
+            let color =
+                provider.map_or(palette.primary, |provider| provider(&target.to_lowercase()));
+            Some(CellChip {
                 bounds,
-                gpui::Hsla {
-                    a: appearance.tag_opacity.clamp(0., 1.),
+                color: gpui::Hsla {
+                    a: appearance.opacity.clamp(0., 1.),
                     ..color
                 },
-            ))
+                link: Link {
+                    range: cell.range.start + start..cell.range.start + token.range.end,
+                    kind: LinkKind::Tag,
+                    target: target.into(),
+                },
+                text_bounds: Bounds::new(
+                    rect.origin + point(left, px(0.)),
+                    size(width, row.min(rect.size.height)),
+                ),
+            })
         })
         .collect()
 }

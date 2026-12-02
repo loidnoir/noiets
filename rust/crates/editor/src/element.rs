@@ -50,7 +50,7 @@ impl Element for EditorElement {
     ) -> Vec<Hitbox> {
         self.0.update(cx, |editor, cx| {
             editor.update_bounds(bounds, window, cx);
-            editor.load_images(cx);
+            editor.load_images(window, cx);
             editor.link_hitboxes(window)
         })
     }
@@ -105,17 +105,20 @@ impl Editor {
         let y = self.scroll..self.scroll + viewport.size.height;
         self.layout
             .intersecting_blocks(y.clone())
-            .flat_map(|index| self.layout.links(index, y.clone()))
-            .filter_map(|(_, mut bounds)| {
-                bounds.origin += origin;
-                bounds.intersects(&viewport).then(|| {
-                    window.insert_hitbox(bounds.intersect(&viewport), HitboxBehavior::Normal)
-                })
+            .flat_map(|index| {
+                let clip = self.line_viewport(index, viewport);
+                self.layout
+                    .links(index, y.clone())
+                    .filter_map(move |(_, mut bounds)| {
+                        bounds.origin += origin;
+                        bounds.intersects(&clip).then(|| bounds.intersect(&clip))
+                    })
             })
+            .map(|bounds| window.insert_hitbox(bounds, HitboxBehavior::Normal))
             .collect()
     }
 
-    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let palette = self.palette();
         window.paint_quad(fill(bounds, palette.editor_background));
         let Some(viewport) = self.viewport() else {
@@ -136,7 +139,13 @@ impl Editor {
         let visible = self
             .layout
             .intersecting_blocks(self.scroll..self.scroll + viewport.size.height);
-        let chip_padding = self.theme.chips.horizontal_padding.max(px(0.));
+        let chip_padding = self
+            .theme
+            .tag_chip
+            .geometry
+            .horizontal_padding
+            .max(self.theme.inline_code_chip.horizontal_padding)
+            .max(px(0.));
         let chip_viewport = Bounds::new(
             viewport.origin - point(chip_padding, px(0.)),
             size(
@@ -151,22 +160,20 @@ impl Editor {
             }),
             |window| {
                 for index in visible.clone() {
-                    for (color, mut bounds) in self
+                    for ((color, radius), mut bounds) in self
                         .layout
                         .chips(index, self.scroll..self.scroll + viewport.size.height)
                     {
                         bounds.origin += origin;
                         let mut quad = fill(bounds, color);
-                        quad.corner_radii = self.theme.chips.corner_radius.max(px(0.)).into();
+                        quad.corner_radii = radius.into();
                         window.paint_quad(quad);
                     }
                 }
             },
         );
-        let replacement_viewport = Bounds::new(
-            point(bounds.left(), viewport.top()),
-            size(bounds.size.width, viewport.size.height),
-        );
+        let mut failed_images = Vec::new();
+        let replacement_viewport = self.replacement_viewport(viewport);
         window.with_content_mask(
             Some(ContentMask {
                 bounds: replacement_viewport,
@@ -176,14 +183,17 @@ impl Editor {
                     let block_origin = origin + point(px(0.), self.layout.top(index));
                     match &self.layout.block(index).replacement {
                         Some(Replacement::Grid(grid)) => grid.paint(block_origin, window, cx),
-                        Some(Replacement::Image(image)) => image.paint(block_origin, window),
+                        Some(Replacement::Image(image)) => {
+                            failed_images.extend(image.paint(block_origin, window))
+                        }
                         _ => {}
                     }
                 }
             },
         );
-        window.with_content_mask(Some(ContentMask { bounds: viewport }), |window| {
-            for index in visible {
+        for index in visible {
+            let clip = self.line_viewport(index, viewport);
+            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
                 if let Some((mut band, corners)) = self.layout.code_band(index, viewport.size.width)
                 {
                     band.origin += origin;
@@ -259,17 +269,23 @@ impl Editor {
                         window.paint_quad(fill(underline, palette.editor_text));
                     }
                 }
-            }
-            if selection.is_empty()
-                && self.caret_visible
-                && self.focus.is_focused(window)
-                && window.is_window_active()
-            {
-                let mut bounds = self.caret_bounds();
-                bounds.origin += origin;
+            });
+        }
+        if selection.is_empty()
+            && self.caret_visible
+            && self.focus.is_focused(window)
+            && window.is_window_active()
+        {
+            let clip = self.line_viewport(buffer.offset_to_point(selection.start).line, viewport);
+            let mut bounds = self.caret_bounds();
+            bounds.origin += origin;
+            window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
                 window.paint_quad(fill(bounds, palette.caret));
-            }
-        });
+            });
+        }
+        for id in failed_images {
+            self.image_paint_failed(id, cx);
+        }
     }
 }
 

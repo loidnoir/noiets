@@ -574,6 +574,21 @@ fn splitting_a_paragraph_does_not_reshape_shifted_unedited_paragraphs(cx: &mut T
 }
 
 #[gpui::test]
+fn image_completion_does_not_anchor_to_a_deleted_line(cx: &mut TestAppContext) {
+    let text = format!("intro\n![[pending.bmp]]\n{}", "line\n".repeat(60));
+    let (view, cx) = cx.add_window_view(|_, cx| Editor::new(&text, EditorTheme::standard(cx), cx));
+    cx.simulate_resize(size(px(700.), px(200.)));
+    cx.run_until_parked();
+    view.update_in(cx, |editor, window, cx| {
+        editor.scroll = px(650.);
+        editor.pending_images.push("pending.bmp".into());
+        editor.replace_text_in_range(Some(0..text.len()), "short", window, cx);
+        assert_eq!(editor.scroll, px(0.));
+        assert_eq!(editor.text(), "short");
+    });
+}
+
+#[gpui::test]
 fn table_activation_reuses_widths_and_invalidates_only_the_run(cx: &mut TestAppContext) {
     let text = "intro\n| name | other |\n|---|---|\n| value | more |\nafter\n\n| separate |";
     let (view, cx) = cx.add_window_view(|_, cx| Editor::new(text, EditorTheme::standard(cx), cx));

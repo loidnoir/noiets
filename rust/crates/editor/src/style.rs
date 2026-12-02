@@ -1,17 +1,13 @@
-use std::{
-    collections::{BTreeMap, HashMap},
-    ops::Range,
-    rc::Rc,
-};
+use std::{collections::BTreeMap, ops::Range, rc::Rc};
 
 use editor_core::LineEdit;
 use markdown::{BlockScan, LineKind, StructureId, TokenKind, changed_line_span, line_tokens};
 
 use crate::{
     code::{self, CodeKind},
-    images::image_reference,
+    images::{image_open_reference, image_reference},
     preview::{Preview, PreviewOptions},
-    table::Table,
+    table::{Table, TableRow},
 };
 
 #[cfg(test)]
@@ -26,7 +22,27 @@ pub(crate) struct Document {
     preview_lines: Vec<usize>,
     tables: BTreeMap<usize, Rc<Table>>,
     images: BTreeMap<String, Vec<usize>>,
-    image_lines: BTreeMap<usize, String>,
+    image_lines: BTreeMap<usize, ImageLine>,
+    #[cfg(test)]
+    replacement_parses: (usize, usize),
+}
+
+struct ImageLine {
+    render: Option<String>,
+    open: Option<String>,
+}
+
+impl ImageLine {
+    fn references(&self) -> impl Iterator<Item = &str> {
+        self.render
+            .iter()
+            .chain(
+                self.open
+                    .iter()
+                    .filter(|open| Some(*open) != self.render.as_ref()),
+            )
+            .map(String::as_str)
+    }
 }
 
 impl Default for Document {
@@ -37,22 +53,16 @@ impl Default for Document {
 
 impl Document {
     pub fn new(text: String) -> Self {
-        Self::scan(text, None)
+        let mut doc = Self::scan(text);
+        doc.replacements(None, &[]);
+        doc
     }
 
-    fn scan(text: String, previous: Option<&Self>) -> Self {
+    fn scan(text: String) -> Self {
         let scan = BlockScan::scan(&text);
         let signature = scan.structure_signature();
         let mut block_runs = Vec::with_capacity(scan.lines.len());
         let mut first = 0;
-        let mut tables = BTreeMap::new();
-        let old_tables: HashMap<_, _> = previous
-            .into_iter()
-            .flat_map(|doc| doc.tables.values())
-            .map(|table| (&table.rows, table))
-            .collect();
-        let mut images = BTreeMap::<String, Vec<usize>>::new();
-        let mut image_lines = BTreeMap::new();
         while first < scan.lines.len() {
             let mut end = first + 1;
             use LineKind::{
@@ -72,31 +82,6 @@ impl Document {
                     _ => break,
                 }
             }
-            if matches!(opening, TableRow | TableDelimiterRow) {
-                let rows = scan.lines[first..end]
-                    .iter()
-                    .map(|line| {
-                        if line.kind == TableDelimiterRow {
-                            crate::table::TableRow::Delimiter
-                        } else {
-                            crate::table::TableRow::cells(&text[line.content_range.clone()])
-                        }
-                    })
-                    .collect();
-                let table = if let Some(table) = old_tables.get(&rows) {
-                    Rc::clone(table)
-                } else {
-                    Rc::new(Table::new(rows))
-                };
-                tables.insert(first, table);
-            }
-            if matches!(opening, LineKind::Paragraph)
-                && let Some(reference) =
-                    image_reference(&text[scan.lines[first].content_range.clone()])
-            {
-                images.entry(reference.to_owned()).or_default().push(first);
-                image_lines.insert(first, reference.to_owned());
-            }
             block_runs.extend(std::iter::repeat_n(first..end, end - first));
             first = end;
         }
@@ -114,14 +99,49 @@ impl Document {
             signature,
             block_runs,
             preview_lines,
-            tables,
-            images,
-            image_lines,
+            tables: BTreeMap::new(),
+            images: BTreeMap::new(),
+            image_lines: BTreeMap::new(),
+            #[cfg(test)]
+            replacement_parses: (0, 0),
         }
     }
 
     pub fn update(&mut self, text: String, edits: &[LineEdit]) -> (Range<usize>, Vec<usize>) {
-        let next = Self::scan(text, Some(self));
+        let mut next = Self::scan(text);
+        next.images = std::mem::take(&mut self.images);
+        next.image_lines = std::mem::take(&mut self.image_lines);
+        let mut old_lines: Vec<_> = (0..self.line_count()).map(Some).collect();
+        for edit in edits {
+            old_lines.splice(
+                edit.old_lines.clone(),
+                std::iter::repeat_n(None, edit.new_lines.len()),
+            );
+            let end = if edit.old_lines.len() == edit.new_lines.len() {
+                edit.old_lines.end
+            } else {
+                usize::MAX
+            };
+            let affected: Vec<_> = next
+                .image_lines
+                .range(edit.old_lines.start..end)
+                .map(|(&index, _)| index)
+                .collect();
+            let mut shifted = Vec::new();
+            for index in affected {
+                let image = next.image_lines.remove(&index).unwrap();
+                for reference in image.references() {
+                    next.remove_image_line(reference, index);
+                }
+                if index >= edit.old_lines.end {
+                    shifted.push((index - edit.old_lines.end + edit.new_lines.end, image));
+                }
+            }
+            for (index, image) in shifted {
+                next.insert_image_line(index, image);
+            }
+        }
+        let table_lines = next.replacements(Some(self), &old_lines);
         let changed = if edits
             .iter()
             .any(|edit| edit.old_lines.len() != edit.new_lines.len())
@@ -144,32 +164,100 @@ impl Document {
         } else {
             changed_line_span(&self.signature, &next.signature)
         };
-        let mut table_lines = Vec::new();
-        if !next.tables.is_empty() {
-            let mut aligned = vec![None; self.line_count()];
-            for (&start, table) in &self.tables {
-                aligned[start..start + table.rows.len()].fill(Some(Rc::as_ptr(table)));
-            }
-            for edit in edits {
-                if edit.old_lines.len() != edit.new_lines.len() {
-                    aligned.splice(
-                        edit.old_lines.clone(),
-                        std::iter::repeat_n(None, edit.new_lines.len()),
-                    );
-                }
-            }
-            for (&start, table) in &next.tables {
-                let range = start..start + table.rows.len();
-                if aligned[range.clone()]
-                    .iter()
-                    .any(|old| *old != Some(Rc::as_ptr(table)))
-                {
-                    table_lines.extend(range);
-                }
-            }
-        }
         *self = next;
         (changed, table_lines)
+    }
+
+    fn replacements(&mut self, previous: Option<&Self>, aligned: &[Option<usize>]) -> Vec<usize> {
+        let mut changed = Vec::new();
+        let mut first = 0;
+        while first < self.line_count() {
+            let end = self.block_runs[first].end;
+            let old = aligned.get(first).copied().flatten();
+            if matches!(
+                self.scan.lines[first].kind,
+                LineKind::TableRow | LineKind::TableDelimiterRow
+            ) {
+                let cached = old.and_then(|old| {
+                    let table = previous?.tables.get(&old)?;
+                    (table.rows.len() == end - first
+                        && aligned[first..end]
+                            .iter()
+                            .copied()
+                            .eq((old..old + table.rows.len()).map(Some)))
+                    .then_some(table)
+                });
+                let table = if let Some(table) = cached {
+                    table.clone()
+                } else {
+                    let rows = self.scan.lines[first..end]
+                        .iter()
+                        .map(|line| {
+                            if line.kind == LineKind::TableDelimiterRow {
+                                TableRow::Delimiter
+                            } else {
+                                #[cfg(test)]
+                                {
+                                    self.replacement_parses.0 += 1;
+                                }
+                                TableRow::cells(&self.text[line.content_range.clone()])
+                            }
+                        })
+                        .collect();
+                    changed.extend(first..end);
+                    Rc::new(Table::new(rows))
+                };
+                self.tables.insert(first, table);
+            }
+            for index in first..end {
+                let line = &self.scan.lines[index];
+                let paragraph = line.kind == LineKind::Paragraph;
+                let content = line.content_range.clone();
+                if let Some(old) = aligned.get(index).copied().flatten()
+                    && (previous.unwrap().scan.lines[old].kind == LineKind::Paragraph) == paragraph
+                {
+                    continue;
+                }
+                if let Some(image) = self.image_lines.remove(&index) {
+                    for reference in image.references() {
+                        self.remove_image_line(reference, index);
+                    }
+                }
+                let source = &self.text[content];
+                #[cfg(test)]
+                if paragraph {
+                    self.replacement_parses.1 += 1;
+                }
+                let image = ImageLine {
+                    render: paragraph
+                        .then(|| image_reference(source))
+                        .flatten()
+                        .map(str::to_owned),
+                    open: image_open_reference(source).map(str::to_owned),
+                };
+                if image.render.is_some() || image.open.is_some() {
+                    self.insert_image_line(index, image);
+                }
+            }
+            first = end;
+        }
+        changed
+    }
+
+    fn remove_image_line(&mut self, reference: &str, index: usize) {
+        let lines = self.images.get_mut(reference).unwrap();
+        lines.remove(lines.binary_search(&index).unwrap());
+        if lines.is_empty() {
+            self.images.remove(reference);
+        }
+    }
+
+    fn insert_image_line(&mut self, index: usize, image: ImageLine) {
+        for reference in image.references() {
+            let lines = self.images.entry(reference.to_owned()).or_default();
+            lines.insert(lines.binary_search(&index).unwrap_err(), index);
+        }
+        self.image_lines.insert(index, image);
     }
 
     pub fn table(&self, index: usize) -> Option<&Rc<Table>> {
@@ -182,7 +270,11 @@ impl Document {
     }
 
     pub fn image(&self, index: usize) -> Option<&str> {
-        self.image_lines.get(&index).map(String::as_str)
+        self.image_lines.get(&index)?.render.as_deref()
+    }
+
+    pub fn open_image(&self, index: usize) -> Option<&str> {
+        self.image_lines.get(&index)?.open.as_deref()
     }
 
     pub fn image_references(&self) -> impl Iterator<Item = &str> {

@@ -162,12 +162,16 @@ impl EntityInputHandler for Editor {
         let origin = self.content_origin(viewport);
         self.layout
             .intersecting_blocks(self.scroll..self.scroll + viewport.size.height)
-            .flat_map(|index| self.layout.fragments(buffer, index, range.clone(), true))
-            .filter_map(|mut fragment| {
-                fragment.origin += origin;
-                fragment
-                    .intersects(&viewport)
-                    .then(|| fragment.intersect(&viewport))
+            .flat_map(|index| {
+                let clip = self.line_viewport(index, viewport);
+                self.layout
+                    .fragments(buffer, index, range.clone(), true)
+                    .filter_map(move |mut fragment| {
+                        fragment.origin += origin;
+                        fragment
+                            .intersects(&clip)
+                            .then(|| fragment.intersect(&clip))
+                    })
             })
             .collect()
     }

@@ -29,8 +29,12 @@ fn main() {
         click_and_navigation_enter_the_rendered_character,
         preview_list_columns_and_rule_height,
         wrapped_list_reserves_only_the_first_row,
-        chip_appearance_is_shared_and_theme_configurable,
+        chip_appearances_are_independently_configurable,
+        rendered_table_navigation_and_drag,
+        replacement_navigation_in_crlf_and_zero_padding,
         table_grid_geometry_and_source_hits,
+        table_chip_paint_and_link,
+        image_open_and_viewport_demand,
         local_images_replace_source_and_emit_events,
         loading_an_image_preserves_the_scrolled_block,
         equal_code_band_padding,
@@ -557,7 +561,7 @@ fn wrapped_list_reserves_only_the_first_row(cx: &mut TestAppContext) {
     });
 }
 
-fn chip_appearance_is_shared_and_theme_configurable(cx: &mut TestAppContext) {
+fn chip_appearances_are_independently_configurable(cx: &mut TestAppContext) {
     let (view, cx) = cx.add_window_view(|_, cx| {
         Editor::new("body\n#Reading `code`", EditorTheme::standard(cx), cx)
     });
@@ -565,17 +569,16 @@ fn chip_appearance_is_shared_and_theme_configurable(cx: &mut TestAppContext) {
     let verify = |view: &Entity<Editor>,
                   cx: &mut VisualTestContext,
                   opacity,
-                  radius: f32,
-                  padding: f32,
-                  inset: f32| {
+                  tag: (f32, f32, f32),
+                  code: (f32, f32, f32)| {
         view.update_in(cx, |editor, window, cx| {
             let bounds = window.bounds();
             let scale = window.scale_factor();
             let palette = editor.palette();
             let quads = window.painted_quads();
-            for (range, color) in [
-                (5..13, palette.primary.opacity(opacity)),
-                (15..19, palette.code_background),
+            for (range, color, (radius, padding, inset)) in [
+                (5..13, palette.primary.opacity(opacity), tag),
+                (15..19, palette.code_background, code),
             ] {
                 let text = editor.bounds_for_range(range, bounds, window, cx).unwrap();
                 let quad = quads
@@ -603,17 +606,20 @@ fn chip_appearance_is_shared_and_theme_configurable(cx: &mut TestAppContext) {
             }
         });
     };
-    verify(&view, cx, 0.14, 4., 2., 3.);
+    verify(&view, cx, 0.14, (2., 1., 3.), (2., 1., 3.));
     view.update_in(cx, |editor, _, cx| {
         let mut theme = editor.theme().clone();
-        theme.chips.tag_opacity = 0.27;
-        theme.chips.corner_radius = px(6.);
-        theme.chips.horizontal_padding = px(7.);
-        theme.chips.height_inset = px(6.);
+        theme.tag_chip.opacity = 0.27;
+        theme.tag_chip.geometry.corner_radius = px(6.);
+        theme.tag_chip.geometry.horizontal_padding = px(7.);
+        theme.tag_chip.geometry.height_inset = px(6.);
+        theme.inline_code_chip.corner_radius = px(1.);
+        theme.inline_code_chip.horizontal_padding = px(5.);
+        theme.inline_code_chip.height_inset = px(2.);
         editor.set_theme(theme, cx);
     });
     cx.run_until_parked();
-    verify(&view, cx, 0.27, 6., 7., 6.);
+    verify(&view, cx, 0.27, (6., 7., 6.), (1., 5., 2.));
 }
 
 fn preview_draws_joined_quote_bars_and_wrapped_chips(cx: &mut TestAppContext) {
@@ -673,9 +679,7 @@ fn preview_draws_joined_quote_bars_and_wrapped_chips(cx: &mut TestAppContext) {
             assert!(rects.len() > 1);
             assert_eq!(chips.len(), rects.len());
             for (chip, rect) in chips.into_iter().zip(rects) {
-                assert!(
-                    (chip.bounds.left().0 + 2. * scale - rect.left().as_f32() * scale).abs() <= 1.
-                );
+                assert!((chip.bounds.left().0 + scale - rect.left().as_f32() * scale).abs() <= 1.);
                 let expected_height =
                     (rect.size.height - editor.theme().line_spacing - px(3.)).as_f32() * scale;
                 assert!((chip.bounds.size.height.0 - expected_height).abs() <= 1.);
@@ -803,6 +807,102 @@ fn drag_reveal_does_not_reverse_selection(cx: &mut TestAppContext) {
     assert_eq!(head(&view, cx), 13);
 }
 
+fn rendered_table_navigation_and_drag(cx: &mut TestAppContext) {
+    let text = "p\n| 猫 | xyz |";
+    let (view, cx) = open(cx, text, 430., 180.);
+    view.update_in(cx, |editor, _, cx| {
+        let mut theme = editor.theme().clone();
+        theme.max_column_width = px(80.);
+        editor.set_theme(theme, cx);
+        editor.set_preview_options(
+            PreviewOptions {
+                always_preview: true,
+                ..Default::default()
+            },
+            cx,
+        );
+    });
+    cx.simulate_keystrokes("cmd-down");
+    assert_eq!(head(&view, cx), text.len());
+    cx.simulate_keystrokes("cmd-up cmd-shift-down");
+    assert_eq!(
+        view.read_with(cx, |editor, _| editor.core().selected_text()),
+        text
+    );
+    cx.simulate_keystrokes("cmd-up right right right right");
+    assert_eq!(head(&view, cx), 4);
+    cx.simulate_keystrokes("cmd-right");
+    assert_eq!(head(&view, cx), text.len());
+    let (cat_left, cat_right, xyz_right) = view.update_in(cx, |editor, window, cx| {
+        let bounds = window.bounds();
+        let cat = editor.bounds_for_range(4..5, bounds, window, cx).unwrap();
+        let xyz = editor.bounds_for_range(8..11, bounds, window, cx).unwrap();
+        assert!(cat.size.width > px(2.));
+        let rectangles = editor.selection_bounds_for_range(4..11, bounds, window, cx);
+        assert_eq!(rectangles, [cat, xyz]);
+        let y = cat.top() + px(4.);
+        (
+            point(cat.left() + px(1.), y),
+            point(cat.right() - px(1.), y),
+            point(xyz.right(), y),
+        )
+    });
+    cx.simulate_click(cat_left, Modifiers::none());
+    assert_eq!(head(&view, cx), 4);
+    cx.simulate_click(cat_right, Modifiers::none());
+    assert_eq!(head(&view, cx), 7);
+    cx.simulate_mouse_down(cat_left, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(xyz_right, MouseButton::Left, Modifiers::none());
+    view.update_in(cx, |editor, window, _| {
+        let selection = editor.palette().selection.into();
+        assert_eq!(
+            window
+                .painted_quads()
+                .iter()
+                .filter(|quad| quad.background == selection)
+                .count(),
+            2
+        );
+    });
+    cx.simulate_mouse_up(xyz_right, MouseButton::Left, Modifiers::none());
+}
+
+fn replacement_navigation_in_crlf_and_zero_padding(cx: &mut TestAppContext) {
+    let text = "intro\r\n```\r\nx\r\n```\r\nafter";
+    let (view, cx) = open(cx, text, 440., 220.);
+    let body = text.find('x').unwrap();
+    let after = text.find("after").unwrap();
+    view.update_in(cx, |editor, window, cx| {
+        editor.set_selected_text_range(after..after, window, cx);
+    });
+    cx.simulate_keystrokes("up");
+    assert_eq!(head(&view, cx), after - 2);
+    view.update_in(cx, |editor, window, cx| {
+        let mut theme = editor.theme().clone();
+        theme.code_block.padding = px(0.);
+        editor.set_theme(theme, cx);
+        editor.set_preview_options(
+            PreviewOptions {
+                always_preview: true,
+                ..Default::default()
+            },
+            cx,
+        );
+        editor.set_selected_text_range(body..body, window, cx);
+    });
+    cx.simulate_keystrokes("down");
+    assert_eq!(head(&view, cx), after);
+    cx.simulate_keystrokes("up");
+    assert_eq!(head(&view, cx), body);
+    view.update_in(cx, |editor, window, cx| {
+        let closing = after - 5;
+        let bounds = editor
+            .bounds_for_range(closing..closing, window.bounds(), window, cx)
+            .unwrap();
+        assert!(bounds.size.height > px(0.));
+    });
+}
+
 fn table_grid_geometry_and_source_hits(cx: &mut TestAppContext) {
     let text = "intro\n| H | Value |\n|---|---|\n| a longer column than the H | **猫** #Tag |\nend";
     let (view, cx) = cx.add_window_view(|_, cx| Editor::new(text, EditorTheme::standard(cx), cx));
@@ -860,7 +960,7 @@ fn table_grid_geometry_and_source_hits(cx: &mut TestAppContext) {
                     cx
                 )
                 .len(),
-            0
+            4
         );
         let quads = window.painted_quads();
         for (row, alpha, thickness) in [(header, 0.55, 1.5), (body, 0.25, 1.)] {
@@ -900,6 +1000,124 @@ fn table_grid_geometry_and_source_hits(cx: &mut TestAppContext) {
     assert_eq!(head(&view, cx), inside);
     cx.simulate_keystrokes("cmd-down up");
     assert!(head(&view, cx) >= text.find("| a longer").unwrap());
+}
+
+fn table_chip_paint_and_link(cx: &mut TestAppContext) {
+    let text = "intro\n| x | #Tag |";
+    let (view, cx) = open(cx, text, 430., 170.);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _sub = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&view, move |_, event: &EditorEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+    });
+    view.update_in(cx, |editor, _, cx| {
+        let mut theme = editor.theme().clone();
+        theme.light.muted.a = 0.8;
+        theme.dark.muted.a = 0.8;
+        theme.max_column_width = px(80.);
+        editor.set_theme(theme, cx);
+    });
+    cx.run_until_parked();
+    let position = view.update_in(cx, |editor, window, cx| {
+        let tag = editor
+            .bounds_for_range(12..12, window.bounds(), window, cx)
+            .unwrap();
+        let quads = window.painted_quads();
+        let palette = editor.palette();
+        let hairline = gpui::Hsla {
+            a: 0.25,
+            ..palette.muted
+        }
+        .into();
+        assert!(quads.iter().any(|quad| quad.background == hairline));
+        let chip = quads
+            .iter()
+            .find(|quad| quad.background == palette.primary.opacity(0.14).into())
+            .unwrap();
+        let scale = window.scale_factor();
+        assert_eq!(
+            chip.bounds.top().0,
+            ((tag.top() + px(4.5)).as_f32() * scale).round()
+        );
+        point(tag.left() + px(2.), tag.top() + px(10.))
+    });
+    cx.simulate_click(position, Modifiers::none());
+    assert_eq!(
+        *events.borrow(),
+        [EditorEvent::OpenLink {
+            kind: editor::LinkKind::Tag,
+            target: "Tag".into()
+        }]
+    );
+}
+
+fn image_open_and_viewport_demand(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let image = TestImage::bmp("offscreen", 30, 30);
+    let offscreen = Arc::new(AtomicUsize::new(0));
+    let text = format!(
+        "intro\n![[diagram.svg]]\n{}![[offscreen.bmp]]",
+        "line\n".repeat(100)
+    );
+    let (view, cx) = open(cx, &text, 560., 180.);
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _sub = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&view, move |_, event: &EditorEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+    });
+    view.update_in(cx, |editor, _, cx| {
+        let count = offscreen.clone();
+        let path = image.0.clone();
+        editor.set_image_resolver(
+            Some(Arc::new(move |reference| {
+                if reference == "offscreen.bmp" {
+                    count.fetch_add(1, Ordering::Relaxed);
+                }
+                Some(ImageSource::Local(path.clone()))
+            })),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    assert_eq!(offscreen.load(Ordering::Relaxed), 0);
+    let position = view.update_in(cx, |editor, window, cx| {
+        let bounds = window.bounds();
+        let source = editor.bounds_for_range(6..6, bounds, window, cx).unwrap();
+        assert_eq!(
+            source.size.height,
+            editor
+                .bounds_for_range(0..0, bounds, window, cx)
+                .unwrap()
+                .size
+                .height
+        );
+        source.origin + point(px(2.), px(4.))
+    });
+    cx.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position,
+        click_count: 2,
+        modifiers: Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        *events.borrow(),
+        [EditorEvent::OpenImage {
+            reference: "diagram.svg".into(),
+            source: ImageSource::Local(image.0.clone())
+        }]
+    );
+    cx.simulate_keystrokes("cmd-down");
+    cx.run_until_parked();
+    assert_eq!(offscreen.load(Ordering::Relaxed), 1);
 }
 
 struct TestImage(PathBuf);

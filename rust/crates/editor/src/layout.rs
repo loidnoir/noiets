@@ -83,7 +83,7 @@ pub(crate) struct TextBlock {
     raw: bool,
     decoration: BlockDecoration,
     links_meta: Vec<Link>,
-    chips: Vec<Placed<Hsla>>,
+    chips: Vec<Placed<(Hsla, Pixels)>>,
     links: Vec<Placed<usize>>,
     marker: Option<DecorationGeometry>,
 }
@@ -122,6 +122,7 @@ enum Rows {
         glyphs: GlyphPositions,
     },
     Replacement,
+    Grid([RowEdge; 2]),
 }
 
 struct GlyphPositions {
@@ -211,6 +212,10 @@ impl<'a> SourceLine<'a> {
         }
     }
 
+    fn content_end(&self) -> usize {
+        self.buffer.clip(self.range.end)
+    }
+
     fn has_newline(&self) -> bool {
         self.range.end < self.buffer.len()
     }
@@ -224,10 +229,23 @@ impl TextBlock {
         } else {
             px(0.)
         };
-        let map = if matches!(replacement, Replacement::Grid(_)) {
-            DisplayMap::default()
+        let len = source.content_end() - source.range.start;
+        let (map, rows) = if matches!(replacement, Replacement::Grid(_)) {
+            (
+                DisplayMap::default(),
+                Rows::Grid([
+                    RowEdge {
+                        column: 0,
+                        x: px(0.),
+                    },
+                    RowEdge {
+                        column: len,
+                        x: px(0.),
+                    },
+                ]),
+            )
         } else {
-            DisplayMap::collapsed(source.range.len())
+            (DisplayMap::collapsed(len), Rows::Replacement)
         };
         Self {
             text: None,
@@ -239,7 +257,7 @@ impl TextBlock {
                 indent,
                 first_indent: px(0.),
                 map,
-                rows: Rows::Replacement,
+                rows,
             },
             #[cfg(test)]
             shape_count: 0,
@@ -397,11 +415,15 @@ impl TextBlock {
         tag_colours: Option<&TagColourProvider>,
     ) {
         let start = source.range.start;
-        let appearance = shaper.theme.chips;
-        let padding = appearance.horizontal_padding.max(px(0.));
         self.chips = chips
             .iter()
             .flat_map(|chip| {
+                let appearance = if chip.tag.is_some() {
+                    shaper.theme.tag_chip.geometry
+                } else {
+                    shaper.theme.inline_code_chip
+                };
+                let padding = appearance.horizontal_padding.max(px(0.));
                 let color = chip
                     .tag
                     .as_deref()
@@ -409,7 +431,7 @@ impl TextBlock {
                         let color =
                             tag_colours.map_or(shaper.palette.primary, |provider| provider(tag));
                         Hsla {
-                            a: appearance.tag_opacity.clamp(0., 1.),
+                            a: shaper.theme.tag_chip.opacity.clamp(0., 1.),
                             ..color
                         }
                     });
@@ -425,7 +447,7 @@ impl TextBlock {
                             - appearance.height_inset)
                             .clamp(px(1.), rect.size.height);
                         Placed {
-                            value: color,
+                            value: (color, appearance.corner_radius.max(px(0.))),
                             bounds: Bounds::new(
                                 point(
                                     rect.left() - padding,
@@ -544,6 +566,7 @@ impl SourceGeometry {
         }; 2];
         match &self.rows {
             Rows::Text { edges, .. } => edges,
+            Rows::Grid(edges) => edges,
             Rows::Replacement => &EMPTY,
         }
     }
@@ -616,7 +639,7 @@ impl SourceGeometry {
         } else {
             match &self.rows {
                 Rows::Text { glyphs, .. } => glyphs.x_at(column, self.end().x),
-                Rows::Replacement => px(0.),
+                Rows::Replacement | Rows::Grid(_) => px(0.),
             }
         };
         x - left.x
@@ -743,6 +766,18 @@ impl LayoutCache {
 
     pub fn width_changed(&self, width: Pixels) -> bool {
         self.width != Some(width)
+    }
+
+    pub fn can_anchor_images(
+        &self,
+        core: &EditorCore,
+        options: PreviewOptions,
+        width: Pixels,
+    ) -> bool {
+        self.scanned_version == Some(core.version())
+            && self.active_request == Some((core.selection(), options, self.freeze_active))
+            && !self.width_changed(width)
+            && self.dirty.is_empty()
     }
 
     pub fn sync(
@@ -945,12 +980,16 @@ impl LayoutCache {
         self.document.table(index).unwrap().clone()
     }
 
-    pub fn image_references(&self) -> impl Iterator<Item = &str> {
-        self.document.image_references()
+    pub fn has_image_reference(&self, reference: &str) -> bool {
+        !self.document.image_lines(reference).is_empty()
     }
 
     pub fn image_reference(&self, index: usize) -> Option<&str> {
         self.document.image(index)
+    }
+
+    pub fn image_open_reference(&self, index: usize) -> Option<&str> {
+        self.document.open_image(index)
     }
 
     pub fn invalidate_images(&mut self) {
@@ -965,7 +1004,9 @@ impl LayoutCache {
                 .image_lines(reference)
                 .iter()
                 .copied()
-                .filter(|index| !self.active.contains(index)),
+                .filter(|&index| {
+                    !self.active.contains(&index) && self.document.image(index) == Some(reference)
+                }),
         );
     }
 
@@ -978,16 +1019,18 @@ impl LayoutCache {
         if position.y < top || position.y >= self.top(row.block + 1) {
             return None;
         }
-        let at = position - point(px(0.), top);
-        if !double {
-            let Some(Replacement::Image(image)) = &self.block(row.block).replacement else {
-                return None;
-            };
-            if !image.bounds.contains(&at) || self.active.contains(&row.block) {
-                return None;
-            }
+        if double {
+            return self
+                .image_open_reference(row.block)
+                .or_else(|| self.image_reference(row.block));
         }
-        self.image_reference(row.block)
+        let at = position - point(px(0.), top);
+        if let Some(Replacement::Image(image)) = &self.block(row.block).replacement
+            && image.bounds.contains(&at)
+        {
+            return self.image_reference(row.block);
+        }
+        None
     }
 
     pub fn active_lines(&self) -> &Range<usize> {
@@ -1111,6 +1154,23 @@ impl LayoutCache {
             bounds.origin.x = grid.x_for_column(hit.offset.saturating_sub(source.range.start));
         }
         bounds.origin.y += self.top(row.block);
+        if bounds.size.height == px(0.) {
+            if let Some(index) = (0..row.block)
+                .rev()
+                .find(|&index| self.top(index + 1) > self.top(index))
+            {
+                let geometry = &self.block(index).geometry;
+                let visible = geometry.row_bounds(geometry.row_count() - 1);
+                bounds.origin.y = self.top(index) + visible.top();
+                bounds.size.height = visible.size.height;
+            } else if let Some(index) = (row.block + 1..self.blocks.len())
+                .find(|&index| self.top(index + 1) > self.top(index))
+            {
+                let visible = self.block(index).geometry.row_bounds(0);
+                bounds.origin.y = self.top(index) + visible.top();
+                bounds.size.height = visible.size.height;
+            }
+        }
         bounds
     }
 
@@ -1128,40 +1188,71 @@ impl LayoutCache {
         x: Pixels,
         down: bool,
         page: Option<Pixels>,
+        skip_collapsed: bool,
     ) -> Hit {
         let row = self.row_for_offset(buffer, head);
         let block = self.block(row.block);
-        if let Some(page) = page {
+        if let Some(page) = page.filter(|_| block.geometry.row_height > px(0.)) {
             let bounds = block.geometry.row_bounds(row.row);
             let row_height = bounds.size.height;
             let distance = row_height * (page / row_height).floor();
             if distance > px(0.) {
                 let y = self.top(row.block) + bounds.top() + row_height / 2.;
-                return self.hit(
+                let hit = self.hit(
                     buffer,
                     point(x, y + if down { distance } else { -distance }),
                     true,
                 );
+                if !skip_collapsed
+                    || self
+                        .block(self.block_for_offset(buffer, hit.offset))
+                        .geometry
+                        .height
+                        > px(0.)
+                {
+                    return hit;
+                }
             }
         }
+        let is_target =
+            |&index: &usize| !skip_collapsed || self.block(index).geometry.height > px(0.);
         let target = match (down, row.row, row.block) {
             (true, index, block_index) if index + 1 < block.geometry.row_count() => VisualRow {
                 block: block_index,
                 row: index + 1,
             },
-            (true, _, block_index) if block_index + 1 < self.blocks.len() => VisualRow {
-                block: block_index + 1,
-                row: 0,
-            },
+            (true, _, block_index) => {
+                let Some(index) = (block_index + 1..self.blocks.len()).find(is_target) else {
+                    return if skip_collapsed
+                        && self.block(self.blocks.len() - 1).geometry.height == px(0.)
+                    {
+                        block.geometry.row_edge(
+                            &SourceLine::new(buffer, block_index),
+                            row.row,
+                            true,
+                        )
+                    } else {
+                        Self::document_edge(buffer, down)
+                    };
+                };
+                VisualRow {
+                    block: index,
+                    row: 0,
+                }
+            }
             (false, index, block_index) if index > 0 => VisualRow {
                 block: block_index,
                 row: index - 1,
             },
-            (false, _, block_index) if block_index > 0 => VisualRow {
-                block: block_index - 1,
-                row: self.block(block_index - 1).geometry.row_count() - 1,
-            },
-            _ => return Self::document_edge(buffer, down),
+            (false, _, block_index) => {
+                let Some(index) = (0..block_index).rev().find(is_target) else {
+                    return Self::document_edge(buffer, down);
+                };
+                VisualRow {
+                    block: index,
+                    row: self.block(index).geometry.row_count() - 1,
+                }
+            }
         };
         self.hit_row(buffer, target, x, true)
     }
@@ -1178,7 +1269,7 @@ impl LayoutCache {
         let source = SourceLine::new(buffer, row.block);
         if let Some(Replacement::Grid(grid)) = &block.replacement {
             return Hit {
-                offset: buffer.clip(source.range.start + grid.nearest_column(x)),
+                offset: grid.nearest_offset(buffer, source.range.start, x, nearest),
                 affinity: Affinity::Downstream,
             };
         }
@@ -1216,11 +1307,22 @@ impl LayoutCache {
         newline: bool,
     ) -> impl Iterator<Item = Bounds<Pixels>> + use<'a> {
         let block = self.block(index);
+        let source = SourceLine::new(buffer, index);
+        let local = range.start.saturating_sub(source.range.start)
+            ..range.end.saturating_sub(source.range.start);
+        let grid = match &block.replacement {
+            Some(Replacement::Grid(grid)) => Some(grid),
+            _ => None,
+        };
         let selectable = block.replacement.is_none();
         block
             .geometry
-            .fragments(SourceLine::new(buffer, index), range, newline)
+            .fragments(source, range, newline)
             .filter(move |_| selectable)
+            .chain(
+                grid.into_iter()
+                    .flat_map(move |grid| grid.fragments(local.clone())),
+            )
             .map(move |mut bounds| {
                 bounds.origin.y += self.top(index);
                 bounds
@@ -1234,12 +1336,23 @@ impl LayoutCache {
     ) -> impl Iterator<Item = (&Link, Bounds<Pixels>)> {
         let top = self.top(index);
         let block = self.block(index);
+        let grid = match &block.replacement {
+            Some(Replacement::Grid(grid)) => Some(grid),
+            _ => None,
+        };
         visible_placements(&block.links, y.start - top..y.end - top)
             .iter()
-            .map(move |placed| {
-                let mut bounds = placed.bounds;
+            .map(|placed| (&block.links_meta[placed.value], placed.bounds))
+            .chain(
+                grid.into_iter()
+                    .flat_map(GridRow::links)
+                    .filter(move |(_, bounds)| {
+                        bounds.bottom() > y.start - top && bounds.top() < y.end - top
+                    }),
+            )
+            .map(move |(link, mut bounds)| {
                 bounds.origin.y += top;
-                (&block.links_meta[placed.value], bounds)
+                (link, bounds)
             })
     }
 
@@ -1258,7 +1371,7 @@ impl LayoutCache {
         &self,
         index: usize,
         y: Range<Pixels>,
-    ) -> impl Iterator<Item = (Hsla, Bounds<Pixels>)> {
+    ) -> impl Iterator<Item = ((Hsla, Pixels), Bounds<Pixels>)> {
         let top = self.top(index);
         visible_placements(&self.block(index).chips, y.start - top..y.end - top)
             .iter()

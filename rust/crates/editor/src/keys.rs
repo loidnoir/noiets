@@ -131,6 +131,7 @@ impl Editor {
                     x,
                     down,
                     page.then_some(viewport.size.height),
+                    self.preview_options.always_preview || self.layout.freeze_active,
                 )
             }
         };
