@@ -1,4 +1,4 @@
-use super::{BlockMetrics, DecorationGeometry};
+use super::BlockMetrics;
 use crate::EditorPalette;
 use crate::shaped::BlockShaper;
 use gpui::{Bounds, Pixels, TextRun, point, px, size};
@@ -99,9 +99,8 @@ pub(super) fn marker_geometry(
     first_baseline: Pixels,
     ordered: bool,
     task_reserve: Pixels,
-    checked: Option<bool>,
     shaper: &BlockShaper<'_>,
-) -> DecorationGeometry {
+) -> (Bounds<Pixels>, Pixels) {
     let body = &shaper.theme.fonts.body;
     let font = shaper.text_system.resolve_font(&body.font);
     let radius = body.size * shaper.theme.list.marker_radius_scale;
@@ -114,25 +113,7 @@ pub(super) fn marker_geometry(
         center - point(radius, radius),
         size(radius * 2., radius * 2.),
     );
-    DecorationGeometry::Marker {
-        bounds,
-        radius,
-        task: checked,
-    }
-}
-
-pub(super) fn place_marker(
-    mut bounds: Bounds<Pixels>,
-    radius: Pixels,
-    task: Option<bool>,
-    top: Pixels,
-) -> DecorationGeometry {
-    bounds.origin.y += top;
-    DecorationGeometry::Marker {
-        bounds,
-        radius,
-        task,
-    }
+    (bounds, radius)
 }
 
 pub(super) fn paint(

@@ -3,8 +3,8 @@ use std::ops::Range;
 use gpui::{
     App, Bounds, ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler,
     Entity, GlobalElementId, Hitbox, HitboxBehavior, ImageId, InspectorElementId, LayoutId,
-    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Style, Window, div, fill, point,
-    prelude::*, px, relative, size,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Style, UnderlineStyle, Window, div,
+    fill, point, prelude::*, px, relative, size,
 };
 
 use crate::{
@@ -166,7 +166,14 @@ impl Editor {
                     code_block::paint(band, corners, origin, palette.code_background, window);
                 }
                 if let Some(decoration) = self.layout.block_decoration(index, viewport.size.width) {
-                    elements::paint_decoration(decoration, origin, &palette, &self.theme, window);
+                    elements::paint_decoration(
+                        decoration,
+                        origin,
+                        &palette,
+                        &self.theme,
+                        window,
+                        cx,
+                    );
                 }
                 let block = self.layout.block(index);
                 let block_origin = origin + point(px(0.), self.layout.top(index));
@@ -183,15 +190,31 @@ impl Editor {
                 block.paint(block_origin, false, window, cx);
                 if let Some(marked) = &marked {
                     for fragment in self.layout.fragments(buffer, index, marked.clone(), false) {
-                        let underline = Bounds::new(
-                            origin
-                                + point(
-                                    fragment.left(),
-                                    fragment.bottom() - IME_UNDERLINE_BOTTOM_INSET,
-                                ),
-                            size(fragment.size.width, IME_UNDERLINE_THICKNESS),
-                        );
-                        window.paint_quad(fill(underline, palette.editor_text));
+                        if block.has_underline {
+                            window.paint_underline(
+                                origin
+                                    + point(
+                                        fragment.left(),
+                                        fragment.bottom() - IME_UNDERLINE_THICKNESS * 3.,
+                                    ),
+                                fragment.size.width,
+                                &UnderlineStyle {
+                                    color: Some(palette.editor_text),
+                                    thickness: IME_UNDERLINE_THICKNESS,
+                                    wavy: true,
+                                },
+                            );
+                        } else {
+                            let underline = Bounds::new(
+                                origin
+                                    + point(
+                                        fragment.left(),
+                                        fragment.bottom() - IME_UNDERLINE_BOTTOM_INSET,
+                                    ),
+                                size(fragment.size.width, IME_UNDERLINE_THICKNESS),
+                            );
+                            window.paint_quad(fill(underline, palette.editor_text));
+                        }
                     }
                 }
             });

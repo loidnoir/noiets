@@ -4,6 +4,8 @@ mod helpers;
 mod images;
 mod navigation;
 mod tables;
+mod tags;
+mod underline;
 
 use editor::init;
 use gpui::{TestAppContext, TestDispatcher};
@@ -50,6 +52,9 @@ fn main() {
         hidden_caret_edges_survive_edit_and_undo,
         hidden_selection_endpoints_and_newline,
         drag_reveal_does_not_reverse_selection,
+        underline::underline_and_strikethrough_wrap,
+        underline::underline_uses_run_colour_and_keeps_ime_visible,
+        tags::tag_badges_shrink_and_center_without_moving_the_row,
     ];
     for check in checks {
         check(&mut cx);

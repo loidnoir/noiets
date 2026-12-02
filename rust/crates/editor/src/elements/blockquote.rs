@@ -60,13 +60,13 @@ pub(super) fn geometry(anchors: RowAnchors, shaper: &BlockShaper<'_>) -> Decorat
     DecorationGeometry::Quote(bounds, radius.into())
 }
 
-pub(super) fn place(
+pub(super) fn place<G>(
     mut bounds: Bounds<Pixels>,
     mut corners: Corners<Pixels>,
     top: Pixels,
     height: Pixels,
     joins: (bool, bool),
-) -> DecorationGeometry {
+) -> DecorationGeometry<G> {
     if joins.0 {
         bounds.size.height += bounds.origin.y;
         bounds.origin.y = px(0.);

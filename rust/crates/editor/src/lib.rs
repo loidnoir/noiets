@@ -1,5 +1,6 @@
 mod display_map;
 mod document;
+mod editing;
 mod element;
 mod elements;
 mod fonts;
@@ -32,7 +33,9 @@ pub use elements::{
     strikethrough::StrikethroughAppearance,
     table::TableAppearance,
     tag::{TagChipAppearance, TagColourStore},
+    task::TaskAppearance,
     thematic_break::RuleAppearance,
+    underline::UnderlineAppearance,
 };
 pub use fonts::{EditorFonts, FontRole, HeadingRole};
 pub use preview::{EditorEvent, LinkKind, PreviewOptions};

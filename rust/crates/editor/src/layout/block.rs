@@ -23,6 +23,7 @@ use super::geometry::{GlyphPositions, Rows, SourceGeometry, SourceLine};
 pub(crate) struct TextBlock {
     pub text: Option<ShapedBlock>,
     pub replacement: Option<Replacement>,
+    pub has_underline: bool,
     pub(super) geometry: SourceGeometry,
     #[cfg(test)]
     pub(super) shape_count: usize,
@@ -118,6 +119,7 @@ impl TextBlock {
         Self {
             text: None,
             replacement: Some(replacement),
+            has_underline: false,
             geometry: SourceGeometry {
                 height,
                 row_height: height,
@@ -177,6 +179,7 @@ impl TextBlock {
         let mut block = Self {
             text,
             replacement: None,
+            has_underline: presentation.runs.iter().any(|run| run.style.underline),
             geometry,
             #[cfg(test)]
             shape_count: 0,
@@ -199,6 +202,7 @@ impl TextBlock {
             block.row_anchors(decoration),
             shaper,
             metrics.task_reserve,
+            presentation.base,
         );
         block
     }

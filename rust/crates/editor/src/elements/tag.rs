@@ -2,7 +2,7 @@ use super::chip::{Chip, ChipKind};
 use crate::preview::{Link, LinkKind, PreviewParts, TokenCx};
 use crate::{ChipAppearance, EditorPalette, EditorTheme, TagColourProvider};
 
-use crate::presentation::{Ink, Style};
+use crate::presentation::{Ink, Runs, Style};
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -10,7 +10,7 @@ use std::{
 };
 
 use crate::theme::{TAG_BASE_COUNT, tag_base_colour};
-use gpui::{Hsla, Rgba};
+use gpui::{Hsla, Pixels, Rgba, px};
 use markdown::{BlockScan, TokenKind, line_tokens};
 
 const DARKEN_FACTOR: f32 = 0.72;
@@ -87,6 +87,10 @@ pub(super) fn token_style(style: &mut Style) {
     style.ink = Ink::Text;
 }
 
+pub(super) fn badge_style(runs: &mut Runs, range: Range<usize>) {
+    runs.apply(range, |style| style.tag_badge = true);
+}
+
 pub(super) struct TagSpan<'a> {
     pub range: Range<usize>,
     target: &'a str,
@@ -143,6 +147,7 @@ pub(super) fn token_preview(cx: &TokenCx<'_>, parts: &mut PreviewParts) {
 pub struct TagChipAppearance {
     pub geometry: ChipAppearance,
     pub opacity: f32,
+    pub text_size_delta: Pixels,
 }
 
 impl Default for TagChipAppearance {
@@ -150,7 +155,14 @@ impl Default for TagChipAppearance {
         Self {
             geometry: ChipAppearance::default(),
             opacity: 0.14,
+            text_size_delta: px(-2.),
         }
+    }
+}
+
+impl TagChipAppearance {
+    pub(crate) fn text_size(self, base: Pixels) -> Pixels {
+        (base + self.text_size_delta).max(px(1.))
     }
 }
 

@@ -11,7 +11,7 @@ use crate::{
     document::Document,
     elements::image::Images,
     elements::table::GridRow,
-    elements::{self, DecorationGeometry},
+    elements::{self, DecorationGeometry, task::DoneGlyph},
     preview::{Link, PreviewOptions},
     shaped::BlockShaper,
 };
@@ -296,6 +296,10 @@ impl LayoutCache {
         self.document.table(index).unwrap().clone()
     }
 
+    pub fn scanned_line_at(&self, version: u64, offset: usize) -> Option<(&str, &markdown::Line)> {
+        (self.scanned_version == Some(version)).then(|| self.document.line_at(offset))
+    }
+
     pub fn has_image_reference(&self, reference: &str) -> bool {
         !self.document.image_lines(reference).is_empty()
     }
@@ -430,9 +434,13 @@ impl LayoutCache {
             })
     }
 
-    pub fn block_decoration(&self, index: usize, width: Pixels) -> Option<DecorationGeometry> {
+    pub fn block_decoration(
+        &self,
+        index: usize,
+        width: Pixels,
+    ) -> Option<DecorationGeometry<&DoneGlyph>> {
         let block = self.block(index);
-        let decoration = block.marker?;
+        let decoration = block.marker.as_ref()?;
         let joins = |at: usize| {
             self.blocks
                 .get(at)

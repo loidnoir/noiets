@@ -217,9 +217,11 @@ impl Context<'_> {
                 continue;
             }
             if let Some(close) = self.emphasis_close(content_start, delimiter, len) {
-                let kind = match len {
-                    3 => TokenKind::BoldItalic,
-                    2 => TokenKind::Bold,
+                let kind = match (delimiter, len) {
+                    ('_', 3) => TokenKind::UnderlineItalic,
+                    ('_', 2) => TokenKind::Underline,
+                    (_, 3) => TokenKind::BoldItalic,
+                    (_, 2) => TokenKind::Bold,
                     _ => TokenKind::Italic,
                 };
                 self.emit_style(i, content_start, close, len, kind);

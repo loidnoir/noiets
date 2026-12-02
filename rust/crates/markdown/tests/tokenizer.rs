@@ -230,6 +230,123 @@ fn underscore_needs_word_boundary() {
 }
 
 #[test]
+fn underscore_underline_preserves_emphasis_token_order() {
+    use TokenKind::*;
+    for (source, expected) in [
+        (
+            "_字_",
+            vec![(EmphasisMarker, "_"), (Italic, "字"), (EmphasisMarker, "_")],
+        ),
+        (
+            "*字*",
+            vec![(EmphasisMarker, "*"), (Italic, "字"), (EmphasisMarker, "*")],
+        ),
+        (
+            "**字**",
+            vec![(EmphasisMarker, "**"), (Bold, "字"), (EmphasisMarker, "**")],
+        ),
+        (
+            "***字***",
+            vec![
+                (EmphasisMarker, "***"),
+                (BoldItalic, "字"),
+                (EmphasisMarker, "***"),
+            ],
+        ),
+        (
+            "__字🙂__",
+            vec![
+                (EmphasisMarker, "__"),
+                (Underline, "字🙂"),
+                (EmphasisMarker, "__"),
+            ],
+        ),
+        (
+            "___Հայ___",
+            vec![
+                (EmphasisMarker, "___"),
+                (UnderlineItalic, "Հայ"),
+                (EmphasisMarker, "___"),
+            ],
+        ),
+        (
+            "[___字___](https://x/__a__)",
+            vec![
+                (LinkBracket, "["),
+                (LinkText, "___字___"),
+                (EmphasisMarker, "___"),
+                (UnderlineItalic, "字"),
+                (EmphasisMarker, "___"),
+                (LinkBracket, "]("),
+                (LinkUrl, "https://x/__a__"),
+                (LinkBracket, ")"),
+            ],
+        ),
+    ] {
+        let actual = tokens(source)
+            .into_iter()
+            .map(|token| (token.kind, &source[token.range]))
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected, "{source:?}");
+    }
+}
+
+#[test]
+fn underline_combines_with_nested_styles_and_block_roles() {
+    use TokenKind::*;
+    for (source, outer, outer_text, inner, inner_text) in [
+        (
+            "**bold __underlined__**",
+            Bold,
+            "bold __underlined__",
+            Underline,
+            "underlined",
+        ),
+        (
+            "__under *italic*__",
+            Underline,
+            "under *italic*",
+            Italic,
+            "italic",
+        ),
+        ("~~__x__~~", Strikethrough, "__x__", Underline, "x"),
+    ] {
+        assert_eq!(first(source, outer), Some(outer_text));
+        assert_eq!(first(source, inner), Some(inner_text));
+    }
+    for source in ["# __x__", "> __x__", "- __x__", "- [x] __x__"] {
+        assert_eq!(first(source, Underline), Some("x"));
+    }
+}
+
+#[test]
+fn underline_respects_underscore_delimiter_rules() {
+    for source in [
+        "snake__case__name",
+        "a__x__",
+        "__x__b",
+        "__ x __",
+        "__x __",
+        "__x\ny__",
+        r"\__x__",
+        r"__x\__",
+        "`__x__`",
+        "$__x__$",
+        "[[__x__|__y__]]",
+        "#tag__x__",
+    ] {
+        assert!(
+            tokens(source).iter().all(|token| !matches!(
+                token.kind,
+                TokenKind::Underline | TokenKind::UnderlineItalic
+            )),
+            "{source:?}"
+        );
+    }
+    assert_eq!(first("__x__!", TokenKind::Underline), Some("x"));
+}
+
+#[test]
 fn code_span_suppresses_emphasis() {
     let doc = "`a *b* c`";
     assert_eq!(first(doc, TokenKind::Italic), None);

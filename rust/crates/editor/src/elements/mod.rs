@@ -17,9 +17,10 @@ pub(crate) mod table;
 pub(crate) mod tag;
 pub(crate) mod task;
 pub(crate) mod thematic_break;
+pub(crate) mod underline;
 mod wiki_link;
 
-use gpui::{Bounds, Corners, Pixels, Point, Window, px};
+use gpui::{App, Bounds, Corners, Pixels, Point, Window, px};
 use markdown::{LineKind, TokenKind};
 
 use crate::{
@@ -66,6 +67,8 @@ pub(crate) fn token_style(kind: &TokenKind, style: &mut Style) {
         MathMarker => math::marker_style(style),
         ListMarker { ordered } => list::token_style(style, *ordered),
         TaskMarker { checked } => task::token_style(style, *checked),
+        Underline => underline::token_style(style, false),
+        UnderlineItalic => underline::token_style(style, true),
         HeadingText { .. } => {}
         HeadingMarker { .. } => heading::marker_style(style),
         BlockquoteMarker => blockquote::marker_style(style),
@@ -153,6 +156,8 @@ pub(crate) fn token_preview(cx: &TokenCx<'_>, parts: &mut PreviewParts) {
         | Bold
         | Italic
         | BoldItalic
+        | Underline
+        | UnderlineItalic
         | Strikethrough
         | Highlight
         | WikiLinkAlias
@@ -161,8 +166,7 @@ pub(crate) fn token_preview(cx: &TokenCx<'_>, parts: &mut PreviewParts) {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum DecorationGeometry {
+pub(crate) enum DecorationGeometry<G = Box<task::DoneGlyph>> {
     Rule(Bounds<Pixels>),
     Marker {
         bounds: Bounds<Pixels>,
@@ -170,6 +174,10 @@ pub(crate) enum DecorationGeometry {
         task: Option<bool>,
     },
     Quote(Bounds<Pixels>, Corners<Pixels>),
+    DoneGlyph {
+        center: Point<Pixels>,
+        glyph: G,
+    },
 }
 
 pub(crate) struct MetricsInput {
@@ -251,17 +259,31 @@ pub(crate) fn decoration_geometry(
     anchors: Option<RowAnchors>,
     shaper: &BlockShaper<'_>,
     task_reserve: Pixels,
+    base: Face,
 ) -> Option<DecorationGeometry> {
     let marker = |checked, ordered| {
         let anchors = anchors?;
-        Some(list::marker_geometry(
+        let (bounds, radius) = list::marker_geometry(
             anchors.marker_x,
             anchors.first_baseline,
             ordered,
             task_reserve,
-            checked,
             shaper,
-        ))
+        );
+        if checked == Some(true)
+            && let Some(glyph) =
+                task::DoneGlyph::shape(shaper, crate::shaped::role(shaper.theme, base))
+        {
+            return Some(DecorationGeometry::DoneGlyph {
+                center: bounds.center(),
+                glyph: Box::new(glyph),
+            });
+        }
+        Some(DecorationGeometry::Marker {
+            bounds,
+            radius,
+            task: checked,
+        })
     };
     match decoration {
         BlockDecoration::Bullet(_) => marker(None, false),
@@ -274,33 +296,47 @@ pub(crate) fn decoration_geometry(
 }
 
 pub(crate) fn place_decoration(
-    decoration: DecorationGeometry,
+    decoration: &DecorationGeometry,
     top: Pixels,
     height: Pixels,
     width: Pixels,
     neighbours: (bool, bool),
-) -> DecorationGeometry {
+) -> DecorationGeometry<&task::DoneGlyph> {
     match decoration {
         DecorationGeometry::Marker {
             bounds,
             radius,
             task,
-        } => list::place_marker(bounds, radius, task, top),
-        DecorationGeometry::Quote(bounds, corners) => {
-            blockquote::place(bounds, corners, top, height, neighbours)
+        } => {
+            let mut bounds = *bounds;
+            bounds.origin.y += top;
+            DecorationGeometry::Marker {
+                bounds,
+                radius: *radius,
+                task: *task,
+            }
         }
-        DecorationGeometry::Rule(bounds) => thematic_break::place(bounds, top, width),
+        DecorationGeometry::Quote(bounds, corners) => {
+            blockquote::place(*bounds, *corners, top, height, neighbours)
+        }
+        DecorationGeometry::Rule(bounds) => thematic_break::place(*bounds, top, width),
+        DecorationGeometry::DoneGlyph { center, glyph } => DecorationGeometry::DoneGlyph {
+            center: gpui::point(center.x, center.y + top),
+            glyph,
+        },
     }
 }
 
 pub(crate) fn paint_decoration(
-    decoration: DecorationGeometry,
+    decoration: DecorationGeometry<&task::DoneGlyph>,
     origin: Point<Pixels>,
     palette: &EditorPalette,
     theme: &EditorTheme,
     window: &mut Window,
+    cx: &mut App,
 ) {
     match decoration {
+        DecorationGeometry::DoneGlyph { center, glyph } => glyph.paint(center + origin, window, cx),
         DecorationGeometry::Marker {
             mut bounds,
             radius,

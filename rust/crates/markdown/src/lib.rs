@@ -30,6 +30,8 @@ pub enum TokenKind {
     Bold,
     Italic,
     BoldItalic,
+    Underline,
+    UnderlineItalic,
     Strikethrough,
     Highlight,
     InlineCodeMarker,

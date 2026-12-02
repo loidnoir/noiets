@@ -37,6 +37,17 @@ fn preview_links_keep_clean_autolinks_and_original_tag_spelling() {
 }
 
 #[test]
+fn underline_markers_are_hidden_without_changing_link_ranges() {
+    let source = "[__字__](url) ___Հայ___";
+    let doc = Document::new(source.into());
+    assert_eq!(doc.presentation(0, true).text, source);
+    let preview = doc.presentation(0, false);
+    assert_eq!(preview.text, "字 Հայ");
+    assert_eq!(preview.preview.links[0].target, "url");
+    assert_eq!(&source[preview.preview.links[0].range.clone()], "__字__");
+}
+
+#[test]
 fn preview_keeps_only_visible_source() {
     for (source, index, expected, block) in [
         ("# [**Հայ**](url) `猫`", 0, "Հայ 猫", BlockDecoration::None),

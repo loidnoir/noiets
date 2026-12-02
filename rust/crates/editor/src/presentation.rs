@@ -4,6 +4,7 @@ use gpui::Pixels;
 use markdown::{Line, line_tokens};
 
 use crate::{
+    TagChipAppearance,
     elements::{
         self,
         code_block::CodeBand,
@@ -35,6 +36,9 @@ pub(crate) fn build(
         syntax::apply_spans(text, token, start, &mut runs);
     }
     elements::line_overrides(&line.kind, start, len, &mut runs);
+    for chip in &preview.chips {
+        chip.kind.style_text(&mut runs, &chip.range);
+    }
     let mut end = 0;
     let runs = runs
         .finish(len)
@@ -82,7 +86,9 @@ pub(crate) struct Style {
     pub bold: bool,
     pub italic: bool,
     pub strike: bool,
+    pub underline: bool,
     pub highlight: bool,
+    pub tag_badge: bool,
 }
 
 impl Style {
@@ -93,7 +99,17 @@ impl Style {
             bold: false,
             italic: false,
             strike: false,
+            underline: false,
             highlight: false,
+            tag_badge: false,
+        }
+    }
+
+    pub fn text_size(self, base: Pixels, tag_chip: TagChipAppearance) -> Pixels {
+        if self.tag_badge {
+            tag_chip.text_size(base)
+        } else {
+            base
         }
     }
 

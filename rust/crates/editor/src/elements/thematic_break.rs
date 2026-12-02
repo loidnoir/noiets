@@ -40,7 +40,11 @@ pub(super) fn geometry(appearance: RuleAppearance) -> DecorationGeometry {
     ))
 }
 
-pub(super) fn place(mut bounds: Bounds<Pixels>, top: Pixels, width: Pixels) -> DecorationGeometry {
+pub(super) fn place<G>(
+    mut bounds: Bounds<Pixels>,
+    top: Pixels,
+    width: Pixels,
+) -> DecorationGeometry<G> {
     bounds.origin.y += top;
     bounds.size.width = width;
     DecorationGeometry::Rule(bounds)

@@ -164,8 +164,8 @@ impl Editor {
                     self.paste_text(&text, window, cx);
                 }
             }
+            Edit::Newline => self.change_with_layout(window, cx, crate::editing::newline),
             action => self.change(window, cx, |core| match action {
-                Edit::Newline => core.insert("\n"),
                 Edit::Tab => core.insert("\t"),
                 Edit::Backspace(granularity) => core.delete_backward(granularity),
                 Edit::Delete(granularity) => core.delete_forward(granularity),

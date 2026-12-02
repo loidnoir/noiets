@@ -9,7 +9,7 @@ use gpui::{
 use crate::{
     EditorPalette, EditorTheme, FontRole,
     display_map::DisplayMap,
-    elements::{heading, highlight, math, strikethrough, syntax},
+    elements::{heading, highlight, math, strikethrough, syntax, underline},
     presentation::{Face, Ink, Presentation},
 };
 
@@ -35,10 +35,12 @@ struct Piece {
     row: usize,
     x: Pixels,
     line: ShapedLine,
+    centered_cap_height: Option<Pixels>,
 }
 
 struct SizeGroup {
     size: Pixels,
+    nominal_size: Pixels,
     end: usize,
     runs: Vec<TextRun>,
     minimum_width: Pixels,
@@ -72,43 +74,48 @@ impl BlockShaper<'_> {
         let base_font = text_system.resolve_font(&base.font);
         let ascent = text_system.ascent(base_font, base_size);
         let descent = text_system.descent(base_font, base_size).abs();
-        let (shaped, edges, ascent, descent) =
-            if groups.len() <= 1 && stop.is_none() && first_inset == px(0.) {
-                let (size, runs) = groups.first().map_or((base_size, &[][..]), |group| {
-                    (group.size, group.runs.as_slice())
-                });
-                let wrapped = text_system
-                    .shape_text(text, size, runs, Some(width), None)
-                    .expect("could not shape editor line")
-                    .remove(0);
-                let edges = wrapped
-                    .wrap_boundaries()
-                    .iter()
-                    .map(|boundary| {
-                        let glyph = &wrapped.runs()[boundary.run_ix].glyphs[boundary.glyph_ix];
-                        RowEdge {
-                            column: glyph.index,
-                            x: glyph.position.x,
-                        }
-                    })
-                    .collect();
-                let ascent = ascent.max(wrapped.ascent());
-                let descent = descent.max(wrapped.descent());
-                (ShapedBlock::Uniform(wrapped), edges, ascent, descent)
-            } else {
-                let (mixed, edges) = MixedLine::shape(
-                    buffer,
-                    start,
-                    text,
-                    (width, first_inset),
-                    groups,
-                    text_system,
-                    &presentation.preview.map,
-                );
-                let ascent = ascent.max(mixed.geometry.ascent);
-                let descent = descent.max(mixed.geometry.descent);
-                (ShapedBlock::Mixed(mixed), edges, ascent, descent)
-            };
+        let (shaped, edges, ascent, descent) = if groups.len() <= 1
+            && groups
+                .first()
+                .is_none_or(|group| group.size == group.nominal_size)
+            && stop.is_none()
+            && first_inset == px(0.)
+        {
+            let (size, runs) = groups.first().map_or((base_size, &[][..]), |group| {
+                (group.size, group.runs.as_slice())
+            });
+            let wrapped = text_system
+                .shape_text(text, size, runs, Some(width), None)
+                .expect("could not shape editor line")
+                .remove(0);
+            let edges = wrapped
+                .wrap_boundaries()
+                .iter()
+                .map(|boundary| {
+                    let glyph = &wrapped.runs()[boundary.run_ix].glyphs[boundary.glyph_ix];
+                    RowEdge {
+                        column: glyph.index,
+                        x: glyph.position.x,
+                    }
+                })
+                .collect();
+            let ascent = ascent.max(wrapped.ascent());
+            let descent = descent.max(wrapped.descent());
+            (ShapedBlock::Uniform(wrapped), edges, ascent, descent)
+        } else {
+            let (mixed, edges) = MixedLine::shape(
+                buffer,
+                start,
+                text,
+                (width, first_inset),
+                groups,
+                text_system,
+                &presentation.preview.map,
+            );
+            let ascent = ascent.max(mixed.geometry.ascent);
+            let descent = descent.max(mixed.geometry.descent);
+            (ShapedBlock::Mixed(mixed), edges, ascent, descent)
+        };
         let row_height = ((ascent + descent).ceil() + theme.line_spacing).max(px(1.));
         (shaped, edges, row_height)
     }
@@ -134,12 +141,16 @@ impl BlockShaper<'_> {
                 Ink::Math => math::colour(palette),
                 Ink::Syntax(kind) => syntax::colour(kind, palette),
             };
-            let size = role.size.max(px(1.));
+            let nominal_size = role.size.max(px(1.));
+            let size = styled.style.text_size(nominal_size, theme.tag_chip);
             if groups.last().is_none_or(|group| {
-                group.size != size || stop.is_some_and(|stop| stop.column == offset)
+                group.size != size
+                    || group.nominal_size != nominal_size
+                    || stop.is_some_and(|stop| stop.column == offset)
             }) {
                 groups.push(SizeGroup {
                     size,
+                    nominal_size,
                     end: offset,
                     runs: Vec::new(),
                     minimum_width: px(0.),
@@ -153,7 +164,7 @@ impl BlockShaper<'_> {
                 color,
                 background_color: highlight::background(styled.style.highlight, palette),
                 strikethrough: strikethrough::text_style(styled.style.strike, theme.strikethrough),
-                ..Default::default()
+                underline: underline::text_style(styled.style.underline, theme.underline, color),
             });
             offset = styled.end;
             group.end = offset;
@@ -227,7 +238,10 @@ impl ShapedBlock {
                             cx,
                         );
                     } else {
-                        let offset = row_baseline - baseline(row_height, &piece.line);
+                        let target = piece
+                            .centered_cap_height
+                            .map_or(row_baseline, |cap| (row_height + cap) / 2.);
+                        let offset = target - baseline(row_height, &piece.line);
                         let _ = piece.line.paint(
                             row + point(px(0.), offset),
                             row_height,
@@ -272,7 +286,29 @@ impl MixedLine {
     }
 }
 
-type ShapedGroup = (usize, usize, Pixels, ShapedLine);
+struct ShapedGroup {
+    start: usize,
+    end: usize,
+    x: Pixels,
+    line: ShapedLine,
+    centered_cap_height: Option<Pixels>,
+}
+
+impl SizeGroup {
+    fn row_metrics(&self, line: &ShapedLine, text_system: &WindowTextSystem) -> (Pixels, Pixels) {
+        if self.size == self.nominal_size {
+            return (line.ascent, line.descent);
+        }
+        let mut ascent = px(0.);
+        let mut descent = px(0.);
+        for run in &self.runs {
+            let font = text_system.resolve_font(&run.font);
+            ascent = ascent.max(text_system.ascent(font, self.nominal_size));
+            descent = descent.max(text_system.descent(font, self.nominal_size).abs());
+        }
+        (ascent, descent)
+    }
+}
 
 fn shape_mixed_groups(
     text: &str,
@@ -303,9 +339,23 @@ fn shape_mixed_groups(
                 run
             }));
         geometry.width += line.width.max(group.minimum_width) + group.trailing_pad;
-        geometry.ascent = geometry.ascent.max(line.ascent);
-        geometry.descent = geometry.descent.max(line.descent);
-        shaped_groups.push((offset, group.end, x, line));
+        let (ascent, descent) = group.row_metrics(&line, text_system);
+        geometry.ascent = geometry.ascent.max(ascent);
+        geometry.descent = geometry.descent.max(descent);
+        let centered_cap_height = (group.size != group.nominal_size).then(|| {
+            line.runs
+                .iter()
+                .map(|run| text_system.cap_height(run.font_id, group.size))
+                .max()
+                .unwrap_or_default()
+        });
+        shaped_groups.push(ShapedGroup {
+            start: offset,
+            end: group.end,
+            x,
+            line,
+            centered_cap_height,
+        });
         offset = group.end;
     }
     (geometry, shaped_groups)
@@ -315,7 +365,14 @@ fn split_mixed_groups(shaped_groups: Vec<ShapedGroup>, breaks: &[RowEdge]) -> Ve
     let mut pieces = Vec::new();
     let mut row = 0;
     let mut row_x = px(0.);
-    for (start, end, x, line) in shaped_groups {
+    for ShapedGroup {
+        start,
+        end,
+        x,
+        line,
+        centered_cap_height,
+    } in shaped_groups
+    {
         let mut cursor = line.cursor();
         let mut from = start;
         while let Some(edge) = breaks.get(row).filter(|edge| edge.column <= end) {
@@ -325,6 +382,7 @@ fn split_mixed_groups(shaped_groups: Vec<ShapedGroup>, breaks: &[RowEdge]) -> Ve
                     row,
                     x,
                     line: cursor.take_until(edge.column - start),
+                    centered_cap_height,
                 });
             }
             from = edge.column;
@@ -338,7 +396,12 @@ fn split_mixed_groups(shaped_groups: Vec<ShapedGroup>, breaks: &[RowEdge]) -> Ve
             } else {
                 cursor.take_until(end - start)
             };
-            pieces.push(Piece { row, x, line });
+            pieces.push(Piece {
+                row,
+                x,
+                line,
+                centered_cap_height,
+            });
         }
     }
     pieces
@@ -408,7 +471,7 @@ fn mixed_wraps(
     edges
 }
 
-fn role(theme: &EditorTheme, face: Face) -> &FontRole {
+pub(crate) fn role(theme: &EditorTheme, face: Face) -> &FontRole {
     match face {
         Face::Body => &theme.fonts.body,
         Face::Heading(level) => heading::font(theme, level),

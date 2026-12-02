@@ -253,6 +253,11 @@ impl Document {
         self.scan.lines.len()
     }
 
+    pub fn line_at(&self, offset: usize) -> (&str, &markdown::Line) {
+        let line = &self.scan.lines[self.scan.line_index_containing(offset)];
+        (&self.text[line.content_range.clone()], line)
+    }
+
     pub fn code_band(&self, index: usize) -> Option<CodeBand> {
         let kind = &self.scan.lines.get(index)?.kind;
         code_block::band(kind, index, &self.block_runs[index])

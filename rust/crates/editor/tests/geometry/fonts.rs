@@ -20,6 +20,13 @@ pub(super) fn font_roles_resolve(cx: &mut TestAppContext, platform: &dyn Platfor
         )
     };
     let fonts = &theme.fonts;
+    let marker = shape(&fonts.body, "✓");
+    let run = &marker.runs[0];
+    assert_eq!(
+        platform.glyph_for_char(run.font_id, '✓'),
+        Some(run.glyphs[0].id)
+    );
+    assert_ne!(run.glyphs[0].id.0, 0);
     let body = platform.font_id(&fonts.body.font).unwrap();
     let expected_family = if platform
         .all_font_names()

@@ -20,9 +20,9 @@ Put the caret on any line to see its raw source. Move it away to see the line re
 
 ## Inline styles
 
-Plain text, **bold**, *italic*, _also italic_, ***bold italic***, ~~strikethrough~~ and ==highlight==.
+Plain text, **bold**, *italic*, _also italic_, ***bold italic***, __underline__, ~~strikethrough~~ and ==highlight==.
 
-Nested: **bold with *italic* inside**, *italic with `code` inside*, and ==highlight with **bold**==.
+Nested: **bold with *italic* inside**, **bold with __underline__ inside**, *italic with `code` inside*, and ==highlight with **bold**==.
 
 Inline code: `let answer = 42;` and with backticks inside: `` a`b ``.
 

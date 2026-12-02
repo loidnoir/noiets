@@ -267,7 +267,6 @@ pub(super) fn preview_list_and_rule_quads(cx: &mut TestAppContext) {
         for (needle, fill, border) in [
             ("bullet", Some(palette.primary), 0.),
             ("unchecked", None, 1.5),
-            (" checked", Some(palette.muted), 0.),
         ] {
             let row = row(needle);
             let quad = quads
@@ -297,6 +296,13 @@ pub(super) fn preview_list_and_rule_quads(cx: &mut TestAppContext) {
                 assert_eq!(quad.border_color, palette.primary);
             }
         }
+        let checked = row(" checked");
+        assert!(!quads.iter().any(|quad| {
+            quad.background == palette.muted.into()
+                && quad.corner_radii.top_left.0 == radius
+                && quad.bounds.top().0 >= checked.top().as_f32() * scale
+                && quad.bounds.bottom().0 <= checked.bottom().as_f32() * scale
+        }));
         let body = row("body");
         let rule = row("---");
         let quad = quads
