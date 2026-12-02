@@ -1,5 +1,7 @@
+use crate::preview::{PreviewParts, TokenCx};
+
 use crate::{EditorTheme, FontRole, HeadingRole};
-use gpui::Pixels;
+use gpui::{FontWeight, Pixels, px};
 
 use crate::presentation::{Face, Ink, Style};
 
@@ -22,4 +24,36 @@ pub(crate) fn font(theme: &EditorTheme, level: usize) -> &FontRole {
 
 fn role(theme: &EditorTheme, level: usize) -> &HeadingRole {
     &theme.fonts.headings[level - 1]
+}
+
+pub(super) fn marker_preview(cx: &TokenCx<'_>, parts: &mut PreviewParts) {
+    parts.hidden.push(cx.range());
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeadingAppearance {
+    pub size: Pixels,
+    pub weight: FontWeight,
+    pub spacing_before: Pixels,
+    pub spacing_after: Pixels,
+}
+
+impl HeadingAppearance {
+    pub const LEVEL_DEFAULTS: [Self; 6] = [
+        Self::new(24., FontWeight::BOLD, 18.),
+        Self::new(20., FontWeight::BOLD, 14.),
+        Self::new(18., FontWeight::SEMIBOLD, 10.),
+        Self::new(16., FontWeight::SEMIBOLD, 10.),
+        Self::new(16., FontWeight::SEMIBOLD, 10.),
+        Self::new(16., FontWeight::SEMIBOLD, 10.),
+    ];
+
+    const fn new(size: f32, weight: FontWeight, before: f32) -> Self {
+        Self {
+            size: px(size),
+            weight,
+            spacing_before: px(before),
+            spacing_after: px(8.),
+        }
+    }
 }

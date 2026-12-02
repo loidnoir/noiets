@@ -1,18 +1,21 @@
-use crate::ChipAppearance;
-use crate::preview::{Chip, LinkKind, PreviewParts, TokenCx};
+use super::chip::{Chip, ChipKind};
+use crate::preview::{Link, LinkKind, PreviewParts, TokenCx};
+use crate::{ChipAppearance, EditorPalette, EditorTheme, TagColourProvider};
 
 use crate::presentation::{Ink, Style};
 
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    ops::Range,
+};
 
-use gpui::{Hsla, Rgba, rgb};
+use crate::theme::{TAG_BASE_COUNT, tag_base_colour};
+use gpui::{Hsla, Rgba};
 use markdown::{BlockScan, TokenKind, line_tokens};
 
-const BASE: [u32; 16] = [
-    0xde2618, 0xd14917, 0xd9c50f, 0xb0c41a, 0x8dd10f, 0x0fd13c, 0x1ad986, 0x0dd6bb, 0x0dc1e0,
-    0x0d8ce0, 0x1857d6, 0x6019e3, 0x8814db, 0xd52ef2, 0xe629b6, 0xe82771,
-];
-const COUNT: usize = BASE.len() * 3;
+const DARKEN_FACTOR: f32 = 0.72;
+const LIGHTEN_FACTOR: f32 = 0.25;
+const COUNT: usize = TAG_BASE_COUNT * 3;
 
 pub struct TagColourStore {
     slots: HashMap<String, usize>,
@@ -31,10 +34,10 @@ impl Default for TagColourStore {
 impl TagColourStore {
     pub fn palette_colour(index: usize) -> Hsla {
         let slot = index % COUNT;
-        let mut color = rgb(BASE[slot % BASE.len()]);
-        let adjust = |c| match slot / BASE.len() {
-            1 => c * 0.72,
-            2 => c + (1. - c) * 0.25,
+        let mut color = tag_base_colour(slot % TAG_BASE_COUNT);
+        let adjust = |c| match slot / TAG_BASE_COUNT {
+            1 => c * DARKEN_FACTOR,
+            2 => c + (1. - c) * LIGHTEN_FACTOR,
             _ => c,
         };
         color = Rgba {
@@ -80,6 +83,93 @@ impl TagColourStore {
     }
 }
 
+pub(super) fn token_style(style: &mut Style) {
+    style.ink = Ink::Text;
+}
+
+pub(super) struct TagSpan<'a> {
+    pub range: Range<usize>,
+    target: &'a str,
+}
+
+impl TagSpan<'_> {
+    pub fn link(&self, offset: usize) -> Link {
+        Link {
+            range: offset + self.range.start..offset + self.range.end,
+            kind: LinkKind::Tag,
+            target: self.target.to_owned(),
+        }
+    }
+
+    fn colour_key(&self) -> String {
+        self.target.to_lowercase()
+    }
+
+    pub fn chip_colour(
+        &self,
+        palette: EditorPalette,
+        appearance: TagChipAppearance,
+        provider: Option<&TagColourProvider>,
+    ) -> Hsla {
+        match provider {
+            Some(provider) => chip_colour(&self.colour_key(), palette, appearance, Some(provider)),
+            None => chip_colour("", palette, appearance, None),
+        }
+    }
+}
+
+pub(super) fn span<'a>(cx: &'a TokenCx<'_>) -> TagSpan<'a> {
+    let range = cx.range();
+    let start = cx
+        .prev()
+        .filter(|prev| prev.kind == TokenKind::TagMarker)
+        .map_or(range.start, |prev| prev.range.start - cx.line.start);
+    TagSpan {
+        range: start..range.end,
+        target: cx.value(cx.token()),
+    }
+}
+
+pub(super) fn token_preview(cx: &TokenCx<'_>, parts: &mut PreviewParts) {
+    let tag = span(cx);
+    parts.chips.push(Chip {
+        range: tag.range.clone(),
+        kind: ChipKind::Tag(tag.colour_key()),
+    });
+    parts.links.push(tag.link(0));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TagChipAppearance {
+    pub geometry: ChipAppearance,
+    pub opacity: f32,
+}
+
+impl Default for TagChipAppearance {
+    fn default() -> Self {
+        Self {
+            geometry: ChipAppearance::default(),
+            opacity: 0.14,
+        }
+    }
+}
+
+pub(super) fn chip_appearance(theme: &EditorTheme) -> ChipAppearance {
+    theme.tag_chip.geometry
+}
+
+pub(super) fn chip_colour(
+    key: &str,
+    palette: EditorPalette,
+    appearance: TagChipAppearance,
+    provider: Option<&TagColourProvider>,
+) -> Hsla {
+    Hsla {
+        a: appearance.opacity.clamp(0., 1.),
+        ..provider.map_or(palette.primary, |provider| provider(key))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,7 +192,7 @@ mod tests {
 
     #[test]
     fn palette_variants_match_swift() {
-        let base = rgb(0xde2618);
+        let base = gpui::rgb(0xde2618);
         for (index, transform) in [
             (0, (1., 0.)),
             (16, (0.72, 0.)),
@@ -117,46 +207,5 @@ mod tests {
                 assert!((value - (expected * transform.0 + transform.1)).abs() < 0.0001);
             }
         }
-    }
-}
-
-pub(super) fn token_style(style: &mut Style) {
-    style.ink = Ink::Text;
-}
-
-pub(super) fn token_preview(cx: &TokenCx<'_>, parts: &mut PreviewParts) {
-    let range = cx.range();
-    let start = cx
-        .prev()
-        .filter(|prev| prev.kind == TokenKind::TagMarker)
-        .map_or(range.start, |prev| prev.range.start - cx.line.start);
-    let range = start..range.end;
-    let name = cx.value(cx.token());
-    parts.chips.push(Chip {
-        range: range.clone(),
-        tag: Some(name.to_lowercase()),
-    });
-    parts.link(range, LinkKind::Tag, name);
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TagChipAppearance {
-    pub geometry: ChipAppearance,
-    pub opacity: f32,
-}
-
-impl Default for TagChipAppearance {
-    fn default() -> Self {
-        Self {
-            geometry: ChipAppearance::default(),
-            opacity: 0.14,
-        }
-    }
-}
-
-pub(crate) fn chip_colour(color: Option<Hsla>, primary: Hsla, opacity: f32) -> Hsla {
-    Hsla {
-        a: opacity.clamp(0., 1.),
-        ..color.unwrap_or(primary)
     }
 }

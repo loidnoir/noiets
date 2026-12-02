@@ -71,6 +71,8 @@ impl CodeBlockAppearance {
     }
 }
 
+use super::BlockMetrics;
+
 impl CodeBand {
     pub(super) fn spacing(self, appearance: CodeBlockAppearance) -> (Pixels, Pixels) {
         let padding = appearance.padding();
@@ -84,8 +86,16 @@ impl CodeBand {
         )
     }
 
-    pub(super) fn conceals_row(self, raw: bool) -> bool {
-        !raw && self.fence && !self.label
+    pub(super) fn block_metrics(
+        self,
+        metrics: &mut BlockMetrics,
+        appearance: CodeBlockAppearance,
+        raw: bool,
+    ) {
+        let padding = appearance.padding();
+        metrics.indent = padding;
+        metrics.wrap_inset = padding;
+        metrics.fence_padding = !raw && self.fence && !self.label;
     }
 
     pub(crate) fn geometry(

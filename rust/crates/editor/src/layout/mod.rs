@@ -3,15 +3,13 @@ mod geometry;
 
 use std::{ops::Range, sync::Arc};
 
-#[cfg(test)]
-use editor_core::Buffer;
-use editor_core::{EditorCore, Selection};
+use editor_core::{Buffer, EditorCore, Selection};
 use gpui::{Bounds, Corners, Hsla, Pixels, Point, TextSystem, WindowTextSystem, point, px};
 
 use crate::{
     CodeBlockAppearance, EditorPalette, EditorTheme, TagColourProvider,
     document::Document,
-    elements::image::{ImageRow, Images},
+    elements::image::Images,
     elements::table::GridRow,
     elements::{self, DecorationGeometry},
     preview::{Link, PreviewOptions},
@@ -98,20 +96,28 @@ impl LayoutCache {
         style: LayoutStyle<'_>,
         text_system: &Arc<TextSystem>,
     ) -> bool {
-        let LayoutStyle {
-            theme,
-            palette,
-            options,
-            tag_colours,
-            images,
-        } = style;
-        let request = (core.selection(), options, self.freeze_active);
+        let request = (core.selection(), style.options, self.freeze_active);
         let version = core.version();
         let active_changed =
             self.active_request != Some(request) || self.scanned_version != Some(version);
         if !active_changed && !self.width_changed(width) && self.dirty.is_empty() {
             return false;
         }
+        let first_changed_top = self.update_dirty(core, width, request, active_changed);
+        if !self.dirty.is_empty() {
+            self.rebuild_dirty(core.buffer(), width, &style, text_system, first_changed_top);
+        }
+        true
+    }
+
+    fn update_dirty(
+        &mut self,
+        core: &mut EditorCore,
+        width: Pixels,
+        request: (Selection, PreviewOptions, bool),
+        active_changed: bool,
+    ) -> Option<usize> {
+        let version = core.version();
         let edits = core.take_line_edits();
         let buffer = core.buffer();
         let structure_changed = if self.scanned_version != Some(version) {
@@ -135,8 +141,7 @@ impl LayoutCache {
             {
                 self.active_lookups += 1;
             }
-            self.document
-                .active_lines(core.selection().range(), options)
+            self.document.active_lines(request.0.range(), request.1)
         };
         let previous_active = std::mem::replace(&mut self.active, active.clone());
         let line_count_changed = edits
@@ -207,12 +212,24 @@ impl LayoutCache {
                 }
             }
         }
-        if self.dirty.is_empty() {
-            return true;
-        }
+        first_changed_top
+    }
+
+    fn rebuild_dirty(
+        &mut self,
+        buffer: &Buffer,
+        width: Pixels,
+        style: &LayoutStyle<'_>,
+        text_system: &Arc<TextSystem>,
+        mut first_changed_top: Option<usize>,
+    ) {
+        let theme = style.theme;
+        let palette = style.palette;
         debug_assert_eq!(self.blocks.len(), buffer.line_count());
         self.dirty.sort_unstable();
         self.dirty.dedup();
+        let normalized = theme.with_nonnegative_layout_heights();
+        let theme = normalized.as_ref().unwrap_or(theme);
         self.code_block = theme.code_block;
         let shaper = BlockShaper {
             theme,
@@ -223,20 +240,8 @@ impl LayoutCache {
         for index in self.dirty.drain(..) {
             let slot = &mut self.blocks[index];
             let source = SourceLine::new(buffer, index);
-            let raw = active.contains(&index);
-            let replacement = if raw {
-                None
-            } else if let Some((table, row)) = self.document.table_row(index) {
-                Some(
-                    GridRow::shape(table, row, &shaper, tag_colours)
-                        .map_or(Replacement::TableDelimiter, Replacement::Grid),
-                )
-            } else {
-                self.document
-                    .image(index)
-                    .and_then(|reference| images.ready(reference))
-                    .map(|image| Replacement::Image(ImageRow::new(image.clone(), theme.image)))
-            };
+            let raw = self.active.contains(&index);
+            let replacement = block::replacement_for(&self.document, index, raw, &shaper, style);
             let block = if let Some(replacement) = replacement {
                 TextBlock::replace(replacement, &source, theme)
             } else {
@@ -246,7 +251,7 @@ impl LayoutCache {
                     self.document.presentation(index, raw),
                     raw,
                     &shaper,
-                    tag_colours,
+                    style.tag_colours,
                 )
             };
             #[cfg(test)]
@@ -268,7 +273,6 @@ impl LayoutCache {
         if let Some(index) = first_changed_top {
             self.rebuild_tops(index);
         }
-        true
     }
 
     fn rebuild_tops(&mut self, index: usize) {

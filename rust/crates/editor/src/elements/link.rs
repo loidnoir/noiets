@@ -37,3 +37,7 @@ pub(super) fn url_preview(cx: &TokenCx<'_>, parts: &mut PreviewParts) {
         parts.link(cx.range(), LinkKind::Url, cx.value(token));
     }
 }
+
+pub(super) fn marker_preview(cx: &TokenCx<'_>, parts: &mut PreviewParts) {
+    parts.hidden.push(cx.range());
+}

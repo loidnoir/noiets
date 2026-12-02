@@ -1,7 +1,8 @@
-use super::DecorationGeometry;
+use super::{BlockMetrics, DecorationGeometry};
+use crate::EditorPalette;
 use crate::shaped::BlockShaper;
 use gpui::{Bounds, Pixels, TextRun, point, px, size};
-use gpui::{Hsla, Window, fill};
+use gpui::{Window, fill};
 
 use super::task;
 use crate::preview::{BlockDecoration, LineCx, PreviewParts};
@@ -79,7 +80,7 @@ pub(super) fn dash_metrics(shaper: &BlockShaper<'_>) -> (Pixels, Pixels) {
     })
 }
 
-pub(super) fn column_stop(column: usize, task: bool, shaper: &BlockShaper<'_>) -> ColumnStop {
+fn column_stop(column: usize, task: bool, shaper: &BlockShaper<'_>) -> ColumnStop {
     let minimum_width = dash_metrics(shaper).1;
     let trailing_pad = if task {
         task::reserve(shaper, minimum_width)
@@ -134,8 +135,28 @@ pub(super) fn place_marker(
     }
 }
 
-pub(super) fn paint(bounds: Bounds<Pixels>, radius: Pixels, color: Hsla, window: &mut Window) {
-    let mut quad = fill(bounds, color);
+pub(super) fn paint(
+    bounds: Bounds<Pixels>,
+    radius: Pixels,
+    palette: &EditorPalette,
+    window: &mut Window,
+) {
+    let mut quad = fill(bounds, palette.primary);
     quad.corner_radii = radius.into();
     window.paint_quad(quad);
+}
+
+pub(super) fn bullet_metrics(metrics: &mut BlockMetrics, shaper: &BlockShaper<'_>) {
+    metrics.first_indent = dash_metrics(shaper).1;
+}
+
+pub(super) fn ordered_metrics(
+    metrics: &mut BlockMetrics,
+    column: usize,
+    task: bool,
+    shaper: &BlockShaper<'_>,
+) {
+    let stop = column_stop(column, task, shaper);
+    metrics.task_reserve = stop.trailing_pad;
+    metrics.source_column_stop = Some(stop);
 }

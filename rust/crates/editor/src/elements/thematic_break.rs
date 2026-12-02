@@ -1,4 +1,5 @@
-use super::DecorationGeometry;
+use super::{BlockMetrics, DecorationGeometry};
+use crate::EditorPalette;
 use gpui::{Bounds, Pixels, point, px, size};
 use gpui::{Hsla, Window, fill};
 
@@ -47,7 +48,7 @@ pub(super) fn place(mut bounds: Bounds<Pixels>, top: Pixels, width: Pixels) -> D
 
 pub(super) fn paint(
     bounds: Bounds<Pixels>,
-    muted: Hsla,
+    palette: &EditorPalette,
     appearance: RuleAppearance,
     window: &mut Window,
 ) {
@@ -55,7 +56,11 @@ pub(super) fn paint(
         bounds,
         Hsla {
             a: appearance.opacity,
-            ..muted
+            ..palette.muted
         },
     ));
+}
+
+pub(super) fn block_metrics(metrics: &mut BlockMetrics, appearance: RuleAppearance) {
+    metrics.row_height = Some(appearance.row_height);
 }

@@ -8,10 +8,6 @@ use crate::{
     presentation::{Ink, Runs},
 };
 
-#[cfg(test)]
-#[path = "syntax_tests.rs"]
-mod tests;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CodeKind {
     Keyword,
@@ -225,3 +221,6 @@ impl Language {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

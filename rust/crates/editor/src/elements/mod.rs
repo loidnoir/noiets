@@ -10,7 +10,7 @@ pub(crate) mod inline_code;
 mod link;
 pub(crate) mod list;
 pub(crate) mod math;
-mod paragraph;
+pub(crate) mod paragraph;
 pub(crate) mod strikethrough;
 pub(crate) mod syntax;
 pub(crate) mod table;
@@ -129,13 +129,18 @@ pub(crate) fn token_preview(cx: &TokenCx<'_>, parts: &mut PreviewParts) {
     use TokenKind::*;
     match cx.token().kind {
         InlineCode => inline_code::token_preview(cx, parts),
+        InlineCodeMarker => inline_code::marker_preview(cx, parts),
+        LinkBracket => link::marker_preview(cx, parts),
         LinkText => link::text_preview(cx, parts),
         LinkUrl => link::url_preview(cx, parts),
+        WikiLinkMarker => wiki_link::marker_preview(cx, parts),
         WikiLinkTarget => wiki_link::token_preview(cx, parts),
+        HeadingMarker { .. } => heading::marker_preview(cx, parts),
+        EmphasisMarker => emphasis::marker_preview(cx, parts),
+        MathMarker => math::marker_preview(cx, parts),
         TagName => tag::token_preview(cx, parts),
         FrontmatterDelimiter
         | FrontmatterContent
-        | HeadingMarker { .. }
         | HeadingText { .. }
         | ListMarker { .. }
         | TaskMarker { .. }
@@ -145,18 +150,13 @@ pub(crate) fn token_preview(cx: &TokenCx<'_>, parts: &mut PreviewParts) {
         | HorizontalRule
         | TablePipe
         | TableDelimiterRow
-        | EmphasisMarker
         | Bold
         | Italic
         | BoldItalic
         | Strikethrough
         | Highlight
-        | InlineCodeMarker
-        | LinkBracket
-        | WikiLinkMarker
         | WikiLinkAlias
         | TagMarker
-        | MathMarker
         | MathContent { .. } => {}
     }
 }
@@ -194,7 +194,6 @@ pub(crate) struct BlockMetrics {
 pub(crate) fn block_metrics(input: &MetricsInput, shaper: &BlockShaper<'_>) -> BlockMetrics {
     use BlockDecoration::*;
     let theme = shaper.theme;
-    let padding = theme.code_block.padding();
     let (before, after) = match input.face {
         Face::Heading(level) => heading::spacing(theme, level),
         _ if let Some(band) = input.code_band => band.spacing(theme.code_block),
@@ -209,28 +208,20 @@ pub(crate) fn block_metrics(input: &MetricsInput, shaper: &BlockShaper<'_>) -> B
         task_reserve: px(0.),
         row_height: Option::None,
         source_column_stop: Option::None,
-        fence_padding: input
-            .code_band
-            .is_some_and(|band| band.conceals_row(input.raw)),
+        fence_padding: false,
     };
     match input.decoration {
-        Bullet(_) => metrics.first_indent = list::dash_metrics(shaper).1,
-        Task(..) => {
-            metrics.task_reserve = task::reserve(shaper, list::dash_metrics(shaper).1);
-            metrics.first_indent = metrics.task_reserve;
-        }
+        Bullet(_) => list::bullet_metrics(&mut metrics, shaper),
+        Task(..) => task::block_metrics(&mut metrics, shaper),
         Ordered(column, checked) => {
-            let stop = list::column_stop(column, checked.is_some(), shaper);
-            metrics.task_reserve = stop.trailing_pad;
-            metrics.source_column_stop = Some(stop);
+            list::ordered_metrics(&mut metrics, column, checked.is_some(), shaper)
         }
-        Quote => metrics.indent = list::dash_metrics(shaper).1,
-        Rule => metrics.row_height = Some(theme.rule.row_height),
+        Quote => blockquote::block_metrics(&mut metrics, shaper),
+        Rule => thematic_break::block_metrics(&mut metrics, theme.rule),
         None => {}
     }
-    if input.code_band.is_some() {
-        metrics.indent = padding;
-        metrics.wrap_inset = padding;
+    if let Some(band) = input.code_band {
+        band.block_metrics(&mut metrics, theme.code_block, input.raw);
     }
     metrics
 }
@@ -276,11 +267,7 @@ pub(crate) fn decoration_geometry(
         BlockDecoration::Bullet(_) => marker(None, false),
         BlockDecoration::Task(_, checked) => marker(Some(checked), false),
         BlockDecoration::Ordered(_, Some(checked)) => marker(Some(checked), true),
-        BlockDecoration::Quote => Some(blockquote::geometry(
-            anchors?,
-            list::dash_metrics(shaper).0,
-            shaper,
-        )),
+        BlockDecoration::Quote => Some(blockquote::geometry(anchors?, shaper)),
         BlockDecoration::Rule => Some(thematic_break::geometry(shaper.theme.rule)),
         BlockDecoration::Ordered(_, None) | BlockDecoration::None => None,
     }
@@ -321,24 +308,17 @@ pub(crate) fn paint_decoration(
         } => {
             bounds.origin += origin;
             match checked {
-                Some(checked) => task::paint(
-                    bounds,
-                    radius,
-                    checked,
-                    palette,
-                    theme.list.checkbox_border,
-                    window,
-                ),
-                None => list::paint(bounds, radius, palette.primary, window),
+                Some(checked) => task::paint(bounds, radius, checked, palette, theme.list, window),
+                None => list::paint(bounds, radius, palette, window),
             }
         }
         DecorationGeometry::Quote(mut bounds, corners) => {
             bounds.origin += origin;
-            blockquote::paint(bounds, corners, palette.muted, theme.quote, window);
+            blockquote::paint(bounds, corners, palette, theme.quote, window);
         }
         DecorationGeometry::Rule(mut bounds) => {
             bounds.origin += origin;
-            thematic_break::paint(bounds, palette.muted, theme.rule, window);
+            thematic_break::paint(bounds, palette, theme.rule, window);
         }
     }
 }

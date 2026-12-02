@@ -2,6 +2,8 @@ use std::{borrow::Cow, sync::Arc};
 
 use gpui::{Font, FontFallbacks, FontWeight, Pixels, TextSystem, font, px};
 
+use crate::HeadingAppearance;
+
 pub(crate) const SF_PRO: &str = "SF Pro";
 pub(crate) const SF_ARMENIAN: &str = "SF Armenian";
 pub(crate) const MONTSERRAT_ARMENIAN: &str = "Montserrat arm";
@@ -92,18 +94,10 @@ impl EditorFonts {
         let base = 15.;
         Self {
             body: prose(body_family, base, FontWeight::NORMAL),
-            headings: [
-                (24., FontWeight::BOLD, 18.),
-                (20., FontWeight::BOLD, 14.),
-                (18., FontWeight::SEMIBOLD, 10.),
-                (16., FontWeight::SEMIBOLD, 10.),
-                (16., FontWeight::SEMIBOLD, 10.),
-                (16., FontWeight::SEMIBOLD, 10.),
-            ]
-            .map(|(size, weight, before)| HeadingRole {
-                font: prose(body_family, size, weight),
-                spacing_before: px(before),
-                spacing_after: px(8.),
+            headings: HeadingAppearance::LEVEL_DEFAULTS.map(|appearance| HeadingRole {
+                font: prose(body_family, appearance.size.as_f32(), appearance.weight),
+                spacing_before: appearance.spacing_before,
+                spacing_after: appearance.spacing_after,
             }),
             quote: prose("Libron", base, FontWeight::NORMAL),
             code: FontRole {

@@ -1,5 +1,7 @@
 use super::*;
+use crate::layout::LayoutStyle;
 use gpui::{EntityInputHandler, FontWeight, Rgba, TestAppContext, WindowAppearance};
+use gpui::{point, size};
 
 fn raw_editor(text: &str, cx: &mut Context<Editor>) -> Editor {
     let mut editor = Editor::new(text, EditorTheme::standard(cx), cx);
@@ -58,7 +60,7 @@ fn theme_matches_swift_roles(cx: &mut TestAppContext) {
             palette.editor_background,
             palette.editor_text,
             palette.muted,
-            palette.inline_code,
+            palette.math,
             palette.code_background,
             palette.highlight_background,
             palette.code_keyword,
@@ -76,7 +78,9 @@ fn theme_matches_swift_roles(cx: &mut TestAppContext) {
         ]) {
             let Rgba { r, g, b, a } = actual.into();
             for (channel, expected) in [r, g, b].into_iter().zip(expected) {
-                assert!((channel - expected).abs() < 0.0001);
+                let quantized = (expected * 255_f32).round() / 255.;
+                assert!((channel - quantized).abs() < 0.000001);
+                assert!((channel - expected).abs() <= 0.5 / 255. + f32::EPSILON);
             }
             assert_eq!(a, 1.);
         }

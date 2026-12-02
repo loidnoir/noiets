@@ -33,7 +33,7 @@ fn preview_links_keep_clean_autolinks_and_original_tag_spelling() {
     let p = Document::new("**https://example.org** #Reading".into()).presentation(0, false);
     assert_eq!(p.preview.links[0].target, "https://example.org");
     assert_eq!(p.preview.links[1].target, "Reading");
-    assert_eq!(p.preview.chips[0].tag.as_deref(), Some("reading"));
+    assert_eq!(p.preview.chips[0].kind.tag(), Some("reading"));
 }
 
 #[test]

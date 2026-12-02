@@ -8,7 +8,11 @@ use std::ops::Range;
 
 use crate::presentation::{Face, Ink, Runs, Style};
 
-use super::strikethrough;
+use super::{
+    BlockMetrics,
+    list::{self, ListAppearance},
+    strikethrough,
+};
 
 pub(super) fn token_style(style: &mut Style, checked: bool) {
     style.set_face(Face::Code);
@@ -54,16 +58,21 @@ pub(super) fn paint(
     radius: Pixels,
     checked: bool,
     palette: &EditorPalette,
-    border: Pixels,
+    appearance: ListAppearance,
     window: &mut Window,
 ) {
     let mut quad = if checked {
         fill(bounds, palette.muted)
     } else {
         let mut quad = outline(bounds, palette.primary, Default::default());
-        quad.border_widths = border.into();
+        quad.border_widths = appearance.checkbox_border.into();
         quad
     };
     quad.corner_radii = radius.into();
     window.paint_quad(quad);
+}
+
+pub(super) fn block_metrics(metrics: &mut BlockMetrics, shaper: &BlockShaper<'_>) {
+    metrics.task_reserve = reserve(shaper, list::dash_metrics(shaper).1);
+    metrics.first_indent = metrics.task_reserve;
 }

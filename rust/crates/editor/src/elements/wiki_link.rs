@@ -30,3 +30,7 @@ pub(super) fn token_preview(cx: &TokenCx<'_>, parts: &mut PreviewParts) {
         parts.link(range, LinkKind::Wiki, target);
     }
 }
+
+pub(super) fn marker_preview(cx: &TokenCx<'_>, parts: &mut PreviewParts) {
+    parts.hidden.push(cx.range());
+}

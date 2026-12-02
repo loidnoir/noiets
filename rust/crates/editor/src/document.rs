@@ -21,7 +21,7 @@ pub(crate) struct Document {
     images: BTreeMap<String, Vec<usize>>,
     image_lines: BTreeMap<usize, ImageLine>,
     #[cfg(test)]
-    pub(crate) replacement_parses: (usize, usize),
+    replacement_parses: (usize, usize),
 }
 
 impl Default for Document {
@@ -286,5 +286,39 @@ impl Document {
             raw || self.image(index).is_some(),
             self.code_band(index),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unrelated_line_edits_reuse_table_splits_and_image_parses() {
+        let tail = "\n\n| a |\n| b |\n\n![[image.bmp]]\n\n| c |";
+        let mut doc = Document::new(format!("intro{tail}"));
+        let original = Rc::clone(doc.table(2).unwrap());
+        doc.update(
+            format!("split\nintro{tail}"),
+            &[LineEdit {
+                old_lines: 0..1,
+                new_lines: 0..2,
+            }],
+        );
+        assert!(Rc::ptr_eq(&original, doc.table(3).unwrap()));
+        assert_eq!(doc.replacement_parses, (0, 2));
+        assert_eq!(doc.image(6), Some("image.bmp"));
+        assert_eq!(doc.image_lines("image.bmp"), [6]);
+        let edited = format!("split\nintro{}", tail.replace("image.bmp", "new.bmp"));
+        doc.update(
+            edited,
+            &[LineEdit {
+                old_lines: 6..7,
+                new_lines: 6..7,
+            }],
+        );
+        assert_eq!(doc.replacement_parses, (0, 1));
+        assert!(doc.image_lines("image.bmp").is_empty());
+        assert_eq!(doc.image_lines("new.bmp"), [6]);
     }
 }

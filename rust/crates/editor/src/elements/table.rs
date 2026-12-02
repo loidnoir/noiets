@@ -10,7 +10,8 @@ use gpui::{
 use markdown::{Line, LineKind, TokenKind, inline_tokens};
 
 use crate::{
-    EditorPalette, FontRole, LinkKind, TagChipAppearance, TagColourProvider, preview::Link,
+    EditorPalette, FontRole, TagChipAppearance, TagColourProvider,
+    preview::{LineCx, Link, TokenCx},
     shaped::BlockShaper,
 };
 
@@ -89,7 +90,8 @@ pub(crate) struct Table {
 }
 
 struct MeasuredColumns {
-    font: FontRole,
+    body: FontRole,
+    header: FontRole,
     min_width: Pixels,
     padding: Pixels,
     columns: Columns,
@@ -121,20 +123,33 @@ impl Table {
     fn columns(&self, shaper: &BlockShaper<'_>) -> Columns {
         let font = &shaper.theme.fonts.body;
         let appearance = shaper.theme.table;
+        let default = TableAppearance::default();
+        let legacy = appearance.size_delta == default.size_delta
+            && appearance.header_weight == default.header_weight;
+        let (body, header) = if legacy {
+            (font.clone(), font.clone())
+        } else {
+            (
+                appearance.cell_role(font, false),
+                appearance.cell_role(font, self.has_header()),
+            )
+        };
         let mut cache = self.columns.borrow_mut();
         if let Some(measured) = &*cache
-            && &measured.font == font
+            && measured.body == body
+            && measured.header == header
             && measured.min_width == appearance.min_column_width
             && measured.padding == appearance.column_padding
         {
             return measured.columns.clone();
         }
         let mut widths = Vec::new();
-        for row in &self.rows {
+        for (index, row) in self.rows.iter().enumerate() {
             let TableRow::Cells(cells) = row else {
                 continue;
             };
             widths.resize(widths.len().max(cells.len()), appearance.min_column_width);
+            let font = if index == 0 { &header } else { &body };
             for (cell, width) in cells.iter().zip(&mut widths) {
                 let measured =
                     gpui_line(shaper, &cell.text, font, shaper.palette.editor_text).width;
@@ -144,11 +159,12 @@ impl Table {
         #[cfg(test)]
         self.measurements.set(self.measurements.get() + 1);
         let columns = Columns {
-            total: widths.iter().sum::<Pixels>().max(px(120.)),
+            total: widths.iter().sum::<Pixels>().max(MIN_GRID_WIDTH),
             widths: widths.into(),
         };
         *cache = Some(MeasuredColumns {
-            font: font.clone(),
+            body,
+            header,
             min_width: appearance.min_column_width,
             padding: appearance.column_padding,
             columns: columns.clone(),
@@ -190,6 +206,26 @@ impl Default for TableAppearance {
     }
 }
 
+impl TableAppearance {
+    fn cell_role(self, body: &FontRole, header: bool) -> FontRole {
+        let mut role = body.clone();
+        role.size = (role.size + self.size_delta).max(px(1.));
+        if header {
+            role.font.weight = self.header_weight;
+        }
+        role
+    }
+}
+
+const MIN_GRID_WIDTH: Pixels = px(120.);
+const CELL_LEFT_INSET: Pixels = px(8.);
+const CELL_WIDTH_DEDUCTION: Pixels = px(20.);
+const CELL_HIT_GUTTER: Pixels = px(12.);
+const GRID_LEFT: Pixels = px(2.);
+const CELL_HEIGHT: Pixels = px(20.);
+const CELL_CENTER_OFFSET: Pixels = px(1.);
+const HAIRLINE_BOTTOM_INSET: Pixels = px(1.);
+
 pub(crate) struct GridRow {
     cells: Vec<GridCell>,
     hairline: Bounds<Pixels>,
@@ -224,11 +260,7 @@ impl GridRow {
         let header = index == 0 && table.has_header();
         let columns = table.columns(shaper);
         let table_appearance = shaper.theme.table;
-        let mut role = shaper.theme.fonts.body.clone();
-        role.size = (role.size + table_appearance.size_delta).max(px(1.));
-        if header {
-            role.font.weight = table_appearance.header_weight;
-        }
+        let role = table_appearance.cell_role(&shaper.theme.fonts.body, header);
         let palette = shaper.palette;
         let color = if header {
             palette.editor_text
@@ -239,12 +271,19 @@ impl GridRow {
             }
         };
         let appearance = shaper.theme.tag_chip;
-        let mut x = px(2.);
+        let row_height = table_appearance.row_height;
+        let cell_height = CELL_HEIGHT.min(row_height);
+        let cell_top =
+            ((row_height - cell_height) / 2. + CELL_CENTER_OFFSET).min(row_height - cell_height);
+        let mut x = GRID_LEFT;
         let cells = cells
             .iter()
             .zip(columns.widths.iter())
             .map(|(cell, &width)| {
-                let rect = Bounds::new(point(x + px(8.), px(6.)), size(width - px(20.), px(20.)));
+                let rect = Bounds::new(
+                    point(x + CELL_LEFT_INSET, cell_top),
+                    size(width - CELL_WIDTH_DEDUCTION, cell_height),
+                );
                 x += width;
                 let line = cell_line(shaper, &cell.text, &role, color, rect.size.width);
                 let chips = cell_chips(cell, &line, rect, palette, appearance, provider);
@@ -259,7 +298,7 @@ impl GridRow {
         Some(Self {
             cells,
             hairline: Bounds::new(
-                point(px(2.), px(29.)),
+                point(GRID_LEFT, (row_height - HAIRLINE_BOTTOM_INSET).max(px(0.))),
                 size(
                     columns.total,
                     if header {
@@ -284,7 +323,7 @@ impl GridRow {
     pub fn nearest_offset(&self, buffer: &Buffer, start: usize, x: Pixels, nearest: bool) -> usize {
         let index = self
             .cells
-            .partition_point(|cell| cell.rect.right() + px(12.) <= x);
+            .partition_point(|cell| cell.rect.right() + CELL_HIT_GUTTER <= x);
         let Some(cell) = self.cells.get(index).or_else(|| self.cells.last()) else {
             return start;
         };
@@ -390,43 +429,39 @@ fn cell_chips(
     provider: Option<&TagColourProvider>,
 ) -> Vec<CellChip> {
     let tokens = inline_tokens(&cell.text, 0..cell.text.len());
+    let source = LineCx {
+        text: &cell.text,
+        start: 0,
+    };
     tokens
         .iter()
         .enumerate()
         .filter(|(_, token)| token.kind == TokenKind::TagName)
-        .filter_map(|(index, token)| {
-            let start = index
-                .checked_sub(1)
-                .and_then(|i| tokens.get(i))
-                .filter(|token| token.kind == TokenKind::TagMarker)
-                .map_or(token.range.start, |token| token.range.start);
+        .filter_map(|(index, _)| {
+            let cx = TokenCx {
+                line: &source,
+                tokens: &tokens,
+                index,
+            };
+            let tag = tag::span(&cx);
+            let start = tag.range.start;
             if start >= line.len() {
                 return None;
             }
             let left = line.x_for_index(start);
             let width = line
-                .x_for_index(token.range.end.min(line.len()))
+                .x_for_index(tag.range.end.min(line.len()))
                 .min(rect.size.width)
                 - left;
             if width <= px(0.) {
                 return None;
             }
             let row = (line.ascent + line.descent).ceil().max(px(1.));
-            let height = (row + appearance.geometry.height_inset).max(px(1.));
-            let bounds = chip::bounds(rect.origin, left, width, row, height, appearance.geometry);
-            let target = &cell.text[token.range.clone()];
+            let bounds = chip::table_bounds(rect.origin, left, width, row, appearance.geometry);
             Some(CellChip {
                 bounds,
-                color: tag::chip_colour(
-                    provider.map(|provider| provider(&target.to_lowercase())),
-                    palette.primary,
-                    appearance.opacity,
-                ),
-                link: Link {
-                    range: cell.range.start + start..cell.range.start + token.range.end,
-                    kind: LinkKind::Tag,
-                    target: target.into(),
-                },
+                color: tag.chip_colour(palette, appearance, provider),
+                link: tag.link(cell.range.start),
                 text_bounds: Bounds::new(
                     rect.origin + point(left, px(0.)),
                     size(width, row.min(rect.size.height)),
@@ -495,4 +530,35 @@ pub(super) fn line_style() -> Style {
 
 pub(super) fn token_style(style: &mut Style) {
     style.ink = Ink::Muted;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::document::Document;
+
+    #[test]
+    fn table_uses_swift_cell_and_header_rules() {
+        let doc = Document::new(" | **猫** | a\\|b | `x|y` |  \n|---|---|\n| one |\n| two || three | four |\n\n| no header |\n| second |\n\n|---|\n| body |\n|---|".into());
+        let table = doc.table(0).unwrap();
+        assert!(table.has_header());
+        let TableRow::Cells(cells) = &table.rows[0] else {
+            panic!("missing header")
+        };
+        assert_eq!(
+            cells
+                .iter()
+                .map(|cell| cell.text.as_str())
+                .collect::<Vec<_>>(),
+            ["**猫**", "a\\", "b", "`x", "y`"]
+        );
+        assert_eq!(cells[0].range, 3..10);
+        assert!(matches!(table.rows[1], TableRow::Delimiter));
+        assert!(matches!(&table.rows[2], TableRow::Cells(cells) if cells.len() == 1));
+        assert!(
+            matches!(&table.rows[3], TableRow::Cells(cells) if cells.len() == 4 && cells[1].text.is_empty())
+        );
+        assert!(!doc.table(5).unwrap().has_header());
+        assert!(!doc.table(8).unwrap().has_header());
+    }
 }

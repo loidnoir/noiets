@@ -1,12 +1,11 @@
 use std::ops::Range;
 
-use crate::{display_map::DisplayMap, elements};
+use crate::{
+    display_map::DisplayMap,
+    elements::{self, chip::Chip},
+};
 
 use markdown::{LineKind, Token};
-
-#[cfg(test)]
-#[path = "preview_tests.rs"]
-mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreviewOptions {
@@ -47,11 +46,6 @@ pub(crate) struct Link {
     pub range: Range<usize>,
     pub kind: LinkKind,
     pub target: String,
-}
-
-pub(crate) struct Chip {
-    pub range: Range<usize>,
-    pub tag: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -141,17 +135,13 @@ impl Preview {
         let mut parts = PreviewParts::default();
         let line = LineCx { text, start };
         elements::line_preview(kind, &line, &mut parts);
-        for (index, token) in tokens.iter().enumerate() {
+        for index in 0..tokens.len() {
             let cx = TokenCx {
                 line: &line,
                 tokens,
                 index,
             };
-            if token.kind.hidden_in_preview() {
-                parts.hidden.push(cx.range());
-            } else {
-                elements::token_preview(&cx, &mut parts);
-            }
+            elements::token_preview(&cx, &mut parts);
         }
         Self {
             map: DisplayMap::new(parts.hidden),
@@ -161,3 +151,6 @@ impl Preview {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

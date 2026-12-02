@@ -64,12 +64,58 @@ impl BlockShaper<'_> {
         let text: SharedString = presentation.text.clone().into();
         let stop = presentation.column_stop;
         let Self {
-            theme,
-            palette,
-            text_system,
-            ..
+            theme, text_system, ..
         } = self;
         let base = role(theme, presentation.base);
+        let groups = self.size_groups(presentation, text.len());
+        let base_size = base.size.max(px(1.));
+        let base_font = text_system.resolve_font(&base.font);
+        let ascent = text_system.ascent(base_font, base_size);
+        let descent = text_system.descent(base_font, base_size).abs();
+        let (shaped, edges, ascent, descent) =
+            if groups.len() <= 1 && stop.is_none() && first_inset == px(0.) {
+                let (size, runs) = groups.first().map_or((base_size, &[][..]), |group| {
+                    (group.size, group.runs.as_slice())
+                });
+                let wrapped = text_system
+                    .shape_text(text, size, runs, Some(width), None)
+                    .expect("could not shape editor line")
+                    .remove(0);
+                let edges = wrapped
+                    .wrap_boundaries()
+                    .iter()
+                    .map(|boundary| {
+                        let glyph = &wrapped.runs()[boundary.run_ix].glyphs[boundary.glyph_ix];
+                        RowEdge {
+                            column: glyph.index,
+                            x: glyph.position.x,
+                        }
+                    })
+                    .collect();
+                let ascent = ascent.max(wrapped.ascent());
+                let descent = descent.max(wrapped.descent());
+                (ShapedBlock::Uniform(wrapped), edges, ascent, descent)
+            } else {
+                let (mixed, edges) = MixedLine::shape(
+                    buffer,
+                    start,
+                    text,
+                    (width, first_inset),
+                    groups,
+                    text_system,
+                    &presentation.preview.map,
+                );
+                let ascent = ascent.max(mixed.geometry.ascent);
+                let descent = descent.max(mixed.geometry.descent);
+                (ShapedBlock::Mixed(mixed), edges, ascent, descent)
+            };
+        let row_height = ((ascent + descent).ceil() + theme.line_spacing).max(px(1.));
+        (shaped, edges, row_height)
+    }
+
+    fn size_groups(&self, presentation: &Presentation, text_len: usize) -> Vec<SizeGroup> {
+        let stop = presentation.column_stop;
+        let Self { theme, palette, .. } = self;
         let mut groups = Vec::<SizeGroup>::new();
         let mut offset = 0;
         for styled in &presentation.runs {
@@ -117,54 +163,12 @@ impl BlockShaper<'_> {
             }
         }
         if let Some(group) = groups.last_mut()
-            && group.end < text.len()
+            && group.end < text_len
         {
-            group.runs.last_mut().unwrap().len += text.len() - group.end;
-            group.end = text.len();
+            group.runs.last_mut().unwrap().len += text_len - group.end;
+            group.end = text_len;
         }
-        let base_size = base.size.max(px(1.));
-        let base_font = text_system.resolve_font(&base.font);
-        let ascent = text_system.ascent(base_font, base_size);
-        let descent = text_system.descent(base_font, base_size).abs();
-        let (shaped, edges, ascent, descent) =
-            if groups.len() <= 1 && stop.is_none() && first_inset == px(0.) {
-                let (size, runs) = groups.first().map_or((base_size, &[][..]), |group| {
-                    (group.size, group.runs.as_slice())
-                });
-                let wrapped = text_system
-                    .shape_text(text, size, runs, Some(width), None)
-                    .expect("could not shape editor line")
-                    .remove(0);
-                let edges = wrapped
-                    .wrap_boundaries()
-                    .iter()
-                    .map(|boundary| {
-                        let glyph = &wrapped.runs()[boundary.run_ix].glyphs[boundary.glyph_ix];
-                        RowEdge {
-                            column: glyph.index,
-                            x: glyph.position.x,
-                        }
-                    })
-                    .collect();
-                let ascent = ascent.max(wrapped.ascent());
-                let descent = descent.max(wrapped.descent());
-                (ShapedBlock::Uniform(wrapped), edges, ascent, descent)
-            } else {
-                let (mixed, edges) = MixedLine::shape(
-                    buffer,
-                    start,
-                    text,
-                    (width, first_inset),
-                    groups,
-                    text_system,
-                    &presentation.preview.map,
-                );
-                let ascent = ascent.max(mixed.geometry.ascent);
-                let descent = descent.max(mixed.geometry.descent);
-                (ShapedBlock::Mixed(mixed), edges, ascent, descent)
-            };
-        let row_height = ((ascent + descent).ceil() + theme.line_spacing).max(px(1.));
-        (shaped, edges, row_height)
+        groups
     }
 }
 
@@ -253,65 +257,9 @@ impl MixedLine {
         text_system: &WindowTextSystem,
         map: &DisplayMap,
     ) -> (Self, Vec<RowEdge>) {
-        let mut geometry = LineLayout {
-            len: text.len(),
-            ..Default::default()
-        };
-        let mut offset = 0;
-        let mut shaped_groups = Vec::with_capacity(groups.len());
-        for group in groups {
-            let line = text_system.shape_line(
-                text[offset..group.end].to_owned().into(),
-                group.size,
-                &group.runs,
-                None,
-            );
-            let x = geometry.width;
-            geometry
-                .runs
-                .extend(line.runs.iter().cloned().map(|mut run| {
-                    for glyph in &mut run.glyphs {
-                        glyph.index += offset;
-                        glyph.position.x += x;
-                    }
-                    run
-                }));
-            geometry.width += line.width.max(group.minimum_width) + group.trailing_pad;
-            geometry.ascent = geometry.ascent.max(line.ascent);
-            geometry.descent = geometry.descent.max(line.descent);
-            shaped_groups.push((offset, group.end, x, line));
-            offset = group.end;
-        }
+        let (geometry, groups) = shape_mixed_groups(&text, groups, text_system);
         let breaks = mixed_wraps(&geometry, buffer, start, &text, widths, map);
-        let mut pieces = Vec::new();
-        let mut row = 0;
-        let mut row_x = px(0.);
-        for (start, end, x, line) in shaped_groups {
-            let mut cursor = line.cursor();
-            let mut from = start;
-            while let Some(edge) = breaks.get(row).filter(|edge| edge.column <= end) {
-                if edge.column > from {
-                    let x = x + cursor.x_offset() - row_x;
-                    pieces.push(Piece {
-                        row,
-                        x,
-                        line: cursor.take_until(edge.column - start),
-                    });
-                }
-                from = edge.column;
-                row_x = edge.x;
-                row += 1;
-            }
-            if from < end {
-                let x = x + cursor.x_offset() - row_x;
-                let line = if from == start {
-                    line
-                } else {
-                    cursor.take_until(end - start)
-                };
-                pieces.push(Piece { row, x, line });
-            }
-        }
+        let pieces = split_mixed_groups(groups, &breaks);
         (
             Self {
                 #[cfg(test)]
@@ -322,6 +270,78 @@ impl MixedLine {
             breaks,
         )
     }
+}
+
+type ShapedGroup = (usize, usize, Pixels, ShapedLine);
+
+fn shape_mixed_groups(
+    text: &str,
+    groups: Vec<SizeGroup>,
+    text_system: &WindowTextSystem,
+) -> (LineLayout, Vec<ShapedGroup>) {
+    let mut geometry = LineLayout {
+        len: text.len(),
+        ..Default::default()
+    };
+    let mut offset = 0;
+    let mut shaped_groups = Vec::with_capacity(groups.len());
+    for group in groups {
+        let line = text_system.shape_line(
+            text[offset..group.end].to_owned().into(),
+            group.size,
+            &group.runs,
+            None,
+        );
+        let x = geometry.width;
+        geometry
+            .runs
+            .extend(line.runs.iter().cloned().map(|mut run| {
+                for glyph in &mut run.glyphs {
+                    glyph.index += offset;
+                    glyph.position.x += x;
+                }
+                run
+            }));
+        geometry.width += line.width.max(group.minimum_width) + group.trailing_pad;
+        geometry.ascent = geometry.ascent.max(line.ascent);
+        geometry.descent = geometry.descent.max(line.descent);
+        shaped_groups.push((offset, group.end, x, line));
+        offset = group.end;
+    }
+    (geometry, shaped_groups)
+}
+
+fn split_mixed_groups(shaped_groups: Vec<ShapedGroup>, breaks: &[RowEdge]) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    let mut row = 0;
+    let mut row_x = px(0.);
+    for (start, end, x, line) in shaped_groups {
+        let mut cursor = line.cursor();
+        let mut from = start;
+        while let Some(edge) = breaks.get(row).filter(|edge| edge.column <= end) {
+            if edge.column > from {
+                let x = x + cursor.x_offset() - row_x;
+                pieces.push(Piece {
+                    row,
+                    x,
+                    line: cursor.take_until(edge.column - start),
+                });
+            }
+            from = edge.column;
+            row_x = edge.x;
+            row += 1;
+        }
+        if from < end {
+            let x = x + cursor.x_offset() - row_x;
+            let line = if from == start {
+                line
+            } else {
+                cursor.take_until(end - start)
+            };
+            pieces.push(Piece { row, x, line });
+        }
+    }
+    pieces
 }
 
 fn mixed_wraps(

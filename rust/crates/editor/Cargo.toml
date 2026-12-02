@@ -15,4 +15,5 @@ gpui_platform.workspace = true
 
 [[test]]
 name = "geometry"
+path = "tests/geometry/main.rs"
 harness = false

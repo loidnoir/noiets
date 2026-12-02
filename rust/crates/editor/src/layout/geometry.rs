@@ -7,6 +7,9 @@ use crate::{display_map::DisplayMap, shaped::RowEdge};
 
 use super::{LayoutCache, Replacement};
 
+const CARET_WIDTH: Pixels = px(1.5);
+const NEWLINE_TAIL_DIVISOR: f32 = 3.;
+
 #[derive(Clone, Copy, Default)]
 pub(crate) enum Affinity {
     Upstream,
@@ -210,7 +213,7 @@ impl SourceGeometry {
     fn caret_bounds(&self, source: &SourceLine<'_>, row: usize, offset: usize) -> Bounds<Pixels> {
         let mut bounds = self.row_bounds(row);
         bounds.origin.x += self.x_for_column(row, self.display_column(source, offset));
-        bounds.size.width = px(1.5);
+        bounds.size.width = CARET_WIDTH;
         bounds
     }
 
@@ -305,7 +308,7 @@ impl SourceGeometry {
                 bounds.origin.x += left;
                 bounds.size.width = (right - left).max(px(0.));
                 if tail {
-                    bounds.size.width += bounds.size.height / 3.;
+                    bounds.size.width += bounds.size.height / NEWLINE_TAIL_DIVISOR;
                 }
                 Some(bounds)
             })

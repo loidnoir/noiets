@@ -1,10 +1,49 @@
 use gpui::{App, Hsla, Pixels, Rgba, TextSystem, WindowAppearance, px, rgb};
 
 use crate::{
-    ChipAppearance, CodeBlockAppearance, ImageAppearance, ListAppearance, QuoteAppearance,
-    RuleAppearance, StrikethroughAppearance, TableAppearance, TagChipAppearance,
+    ChipAppearance, CodeBlockAppearance, ImageAppearance, ListAppearance, ParagraphAppearance,
+    QuoteAppearance, RuleAppearance, StrikethroughAppearance, TableAppearance, TagChipAppearance,
     fonts::EditorFonts,
 };
+
+const ACCENT: u32 = 0x5faaec;
+const EDITOR_BACKGROUND_LIGHT: u32 = 0xf8f7f5;
+const EDITOR_BACKGROUND_DARK: u32 = 0x252525;
+const EDITOR_TEXT_LIGHT: u32 = 0x292929;
+const EDITOR_TEXT_DARK: u32 = 0xdbdbdb;
+const MUTED_LIGHT: u32 = 0xadadad;
+const MUTED_DARK: u32 = 0x737373;
+const MATH_LIGHT: u32 = 0xb84059;
+const MATH_DARK: u32 = 0xe6828c;
+const CODE_BACKGROUND_LIGHT: u32 = 0xeeeeee;
+const CODE_BACKGROUND_DARK: u32 = 0x1d1d1d;
+const HIGHLIGHT_BACKGROUND_LIGHT: u32 = 0xfff299;
+const HIGHLIGHT_BACKGROUND_DARK: u32 = 0x6b5e1f;
+const CODE_KEYWORD_LIGHT: u32 = 0x9c268c;
+const CODE_KEYWORD_DARK: u32 = 0xfc5d7c;
+const CODE_TYPE_LIGHT: u32 = 0x296b9e;
+const CODE_TYPE_DARK: u32 = 0x76cce0;
+const CODE_STRING_LIGHT: u32 = 0xbf4729;
+const CODE_STRING_DARK: u32 = 0xe7c664;
+const CODE_COMMENT_LIGHT: u32 = 0x949494;
+const CODE_COMMENT_DARK: u32 = 0x7f8490;
+const CODE_NUMBER_LIGHT: u32 = 0x267366;
+const CODE_NUMBER_DARK: u32 = 0xb39df3;
+const CODE_PROPERTY_LIGHT: u32 = 0x296b9e;
+const CODE_PROPERTY_DARK: u32 = 0x9ed072;
+const SELECTION_LIGHT: u32 = 0xb3d7ff;
+const SELECTION_DARK: u32 = 0x3f638b;
+const MODE_INSERT: u32 = 0xcf503a;
+const MODE_VISUAL: u32 = 0x8d53d4;
+const TAG_BASE_HUES: [u32; 16] = [
+    0xde2618, 0xd14917, 0xd9c50f, 0xb0c41a, 0x8dd10f, 0x0fd13c, 0x1ad986, 0x0dd6bb, 0x0dc1e0,
+    0x0d8ce0, 0x1857d6, 0x6019e3, 0x8814db, 0xd52ef2, 0xe629b6, 0xe82771,
+];
+pub(crate) const TAG_BASE_COUNT: usize = TAG_BASE_HUES.len();
+
+pub(crate) fn tag_base_colour(index: usize) -> Rgba {
+    rgb(TAG_BASE_HUES[index])
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EditorPalette {
@@ -12,7 +51,7 @@ pub struct EditorPalette {
     pub editor_background: Hsla,
     pub editor_text: Hsla,
     pub muted: Hsla,
-    pub inline_code: Hsla,
+    pub math: Hsla,
     pub code_background: Hsla,
     pub highlight_background: Hsla,
     pub code_keyword: Hsla,
@@ -29,36 +68,28 @@ pub struct EditorPalette {
 
 impl EditorPalette {
     fn standard(dark: bool) -> Self {
-        let color = |light: Rgba, night: Rgba| if dark { night.into() } else { light.into() };
-        let primary = rgb(0x5faaec).into();
+        let color = |light, night| rgb(if dark { night } else { light }).into();
+        let primary = rgb(ACCENT).into();
         Self {
             primary,
-            editor_background: color(srgb(0.972, 0.970, 0.962), gray(0.145)),
-            editor_text: color(gray(0.16), gray(0.86)),
-            muted: color(gray(0.68), gray(0.45)),
-            inline_code: color(srgb(0.72, 0.25, 0.35), srgb(0.90, 0.51, 0.55)),
-            code_background: color(gray(0.935), rgb(0x1d1d1d)),
-            highlight_background: color(srgb(1., 0.95, 0.60), srgb(0.42, 0.37, 0.12)),
-            code_keyword: color(srgb(0.61, 0.15, 0.55), srgb(0.988, 0.365, 0.486)),
-            code_type: color(srgb(0.16, 0.42, 0.62), srgb(0.463, 0.800, 0.878)),
-            code_string: color(srgb(0.75, 0.28, 0.16), srgb(0.906, 0.776, 0.392)),
-            code_comment: color(gray(0.58), srgb(0.498, 0.518, 0.565)),
-            code_number: color(srgb(0.15, 0.45, 0.40), srgb(0.702, 0.616, 0.953)),
-            code_property: color(srgb(0.16, 0.42, 0.62), srgb(0.620, 0.816, 0.447)),
-            mode_insert: rgb(0xcf503a).into(),
-            mode_visual: rgb(0x8d53d4).into(),
-            selection: color(rgb(0xb3d7ff), rgb(0x3f638b)),
+            editor_background: color(EDITOR_BACKGROUND_LIGHT, EDITOR_BACKGROUND_DARK),
+            editor_text: color(EDITOR_TEXT_LIGHT, EDITOR_TEXT_DARK),
+            muted: color(MUTED_LIGHT, MUTED_DARK),
+            math: color(MATH_LIGHT, MATH_DARK),
+            code_background: color(CODE_BACKGROUND_LIGHT, CODE_BACKGROUND_DARK),
+            highlight_background: color(HIGHLIGHT_BACKGROUND_LIGHT, HIGHLIGHT_BACKGROUND_DARK),
+            code_keyword: color(CODE_KEYWORD_LIGHT, CODE_KEYWORD_DARK),
+            code_type: color(CODE_TYPE_LIGHT, CODE_TYPE_DARK),
+            code_string: color(CODE_STRING_LIGHT, CODE_STRING_DARK),
+            code_comment: color(CODE_COMMENT_LIGHT, CODE_COMMENT_DARK),
+            code_number: color(CODE_NUMBER_LIGHT, CODE_NUMBER_DARK),
+            code_property: color(CODE_PROPERTY_LIGHT, CODE_PROPERTY_DARK),
+            selection: color(SELECTION_LIGHT, SELECTION_DARK),
+            mode_insert: rgb(MODE_INSERT).into(),
+            mode_visual: rgb(MODE_VISUAL).into(),
             caret: primary,
         }
     }
-}
-
-fn srgb(r: f32, g: f32, b: f32) -> Rgba {
-    Rgba { r, g, b, a: 1. }
-}
-
-fn gray(white: f32) -> Rgba {
-    srgb(white, white, white)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -98,11 +129,44 @@ impl EditorTheme {
             image: ImageAppearance::default(),
             strikethrough: StrikethroughAppearance::default(),
             line_spacing: px(3.5),
-            paragraph_spacing: px(0.),
+            paragraph_spacing: ParagraphAppearance::default().spacing,
             max_column_width: px(760.),
             minimum_horizontal_inset: px(28.),
             vertical_inset: px(28.),
         }
+    }
+
+    pub(crate) fn with_nonnegative_layout_heights(&self) -> Option<Self> {
+        let zero = px(0.);
+        let needs_clamp = self.rule.row_height < zero
+            || self.table.row_height < zero
+            || self.table.delimiter_height < zero
+            || self.image.vertical_margin < zero
+            || self.image.max_width < zero
+            || self.image.max_height < zero
+            || self.paragraph_spacing < zero
+            || self.code_block.gap < zero
+            || self
+                .fonts
+                .headings
+                .iter()
+                .any(|role| role.spacing_before < zero || role.spacing_after < zero);
+        needs_clamp.then(|| {
+            let mut theme = self.clone();
+            theme.rule.row_height = theme.rule.row_height.max(zero);
+            theme.table.row_height = theme.table.row_height.max(zero);
+            theme.table.delimiter_height = theme.table.delimiter_height.max(zero);
+            theme.image.vertical_margin = theme.image.vertical_margin.max(zero);
+            theme.image.max_width = theme.image.max_width.max(zero);
+            theme.image.max_height = theme.image.max_height.max(zero);
+            theme.paragraph_spacing = theme.paragraph_spacing.max(zero);
+            theme.code_block.gap = theme.code_block.gap.max(zero);
+            for role in &mut theme.fonts.headings {
+                role.spacing_before = role.spacing_before.max(zero);
+                role.spacing_after = role.spacing_after.max(zero);
+            }
+            theme
+        })
     }
 
     pub fn palette(&self, appearance: WindowAppearance) -> EditorPalette {

@@ -1,4 +1,5 @@
-use super::{DecorationGeometry, RowAnchors};
+use super::{BlockMetrics, DecorationGeometry, RowAnchors, list};
+use crate::EditorPalette;
 use crate::shaped::BlockShaper;
 use gpui::{Bounds, Corners, Pixels, point, px, size};
 use gpui::{Hsla, Window, fill};
@@ -41,11 +42,8 @@ pub(super) fn line_preview(marker: &Range<usize>, cx: &LineCx<'_>, parts: &mut P
     parts.decoration = BlockDecoration::Quote;
 }
 
-pub(super) fn geometry(
-    anchors: RowAnchors,
-    dash_half: Pixels,
-    shaper: &BlockShaper<'_>,
-) -> DecorationGeometry {
+pub(super) fn geometry(anchors: RowAnchors, shaper: &BlockShaper<'_>) -> DecorationGeometry {
+    let dash_half = list::dash_metrics(shaper).0;
     let role = &shaper.theme.fonts.quote;
     let font = shaper.text_system.resolve_font(&role.font);
     let appearance = shaper.theme.quote;
@@ -87,7 +85,7 @@ pub(super) fn place(
 pub(super) fn paint(
     bounds: Bounds<Pixels>,
     corners: Corners<Pixels>,
-    muted: Hsla,
+    palette: &EditorPalette,
     appearance: QuoteAppearance,
     window: &mut Window,
 ) {
@@ -95,9 +93,13 @@ pub(super) fn paint(
         bounds,
         Hsla {
             a: appearance.bar_opacity,
-            ..muted
+            ..palette.muted
         },
     );
     quad.corner_radii = corners;
     window.paint_quad(quad);
+}
+
+pub(super) fn block_metrics(metrics: &mut BlockMetrics, shaper: &BlockShaper<'_>) {
+    metrics.indent = list::dash_metrics(shaper).1;
 }

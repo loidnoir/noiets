@@ -12,10 +12,6 @@ use crate::{
     preview::Preview,
 };
 
-#[cfg(test)]
-#[path = "presentation_tests.rs"]
-mod tests;
-
 pub(crate) fn build(
     text: &str,
     line: &Line,
@@ -166,3 +162,6 @@ impl Runs {
         runs
     }
 }
+
+#[cfg(test)]
+mod tests;

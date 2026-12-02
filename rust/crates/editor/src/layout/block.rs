@@ -5,13 +5,16 @@ use gpui::{App, Bounds, Hsla, Pixels, Point, Window, point, px};
 use crate::{
     EditorTheme, TagColourProvider,
     display_map::DisplayMap,
+    document::Document,
     elements::table::GridRow,
     elements::{
-        self, DecorationGeometry, MetricsInput, RowAnchors, chip, code_block::CodeBand,
-        image::ImageRow, tag,
+        self, BlockMetrics, DecorationGeometry, MetricsInput, RowAnchors,
+        chip::{self, Chip},
+        code_block::CodeBand,
+        image::ImageRow,
     },
     presentation::Presentation,
-    preview::Link,
+    preview::{BlockDecoration, Link},
     shaped::{BlockShaper, RowEdge, ShapedBlock, baseline},
 };
 
@@ -36,6 +39,28 @@ pub(crate) enum Replacement {
     TableDelimiter,
     FencePadding { height: Pixels, indent: Pixels },
     Image(ImageRow),
+}
+
+pub(super) fn replacement_for(
+    document: &Document,
+    index: usize,
+    raw: bool,
+    shaper: &BlockShaper<'_>,
+    style: &super::LayoutStyle<'_>,
+) -> Option<Replacement> {
+    if raw {
+        None
+    } else if let Some((table, row)) = document.table_row(index) {
+        Some(
+            GridRow::shape(table, row, shaper, style.tag_colours)
+                .map_or(Replacement::TableDelimiter, Replacement::Grid),
+        )
+    } else {
+        document
+            .image(index)
+            .and_then(|reference| style.images.ready(reference))
+            .map(|image| Replacement::Image(ImageRow::new(image.clone(), shaper.theme.image)))
+    }
 }
 
 impl Replacement {
@@ -135,7 +160,6 @@ impl TextBlock {
         let before = metrics.before;
         let after = metrics.after;
         let indent = metrics.indent;
-        let first_indent = metrics.first_indent;
         if metrics.fence_padding {
             let mut block = Self::replace(
                 Replacement::FencePadding {
@@ -148,7 +172,52 @@ impl TextBlock {
             block.code_band = code_band;
             return block;
         }
-        let (text, geometry) = if let Some(row_height) = metrics.row_height {
+        let (text, geometry) =
+            Self::shape_rows(&source, width, &mut presentation, shaper, &metrics);
+        let mut block = Self {
+            text,
+            replacement: None,
+            geometry,
+            #[cfg(test)]
+            shape_count: 0,
+            code_band,
+            raw,
+            links_meta: presentation.preview.links,
+            chips: Vec::new(),
+            links: Vec::new(),
+            marker: None,
+        };
+        block.cache_chips(
+            source.clone(),
+            &presentation.preview.chips,
+            shaper,
+            tag_colours,
+        );
+        block.cache_links(source);
+        block.marker = elements::decoration_geometry(
+            decoration,
+            block.row_anchors(decoration),
+            shaper,
+            metrics.task_reserve,
+        );
+        block
+    }
+
+    fn shape_rows(
+        source: &SourceLine<'_>,
+        width: Pixels,
+        presentation: &mut Presentation,
+        shaper: &BlockShaper<'_>,
+        metrics: &BlockMetrics,
+    ) -> (Option<ShapedBlock>, SourceGeometry) {
+        let BlockMetrics {
+            before,
+            after,
+            indent,
+            first_indent,
+            ..
+        } = *metrics;
+        if let Some(row_height) = metrics.row_height {
             (
                 None,
                 SourceGeometry {
@@ -157,7 +226,7 @@ impl TextBlock {
                     before,
                     indent,
                     first_indent,
-                    map: presentation.preview.map,
+                    map: std::mem::take(&mut presentation.preview.map),
                     rows: Rows::Replacement,
                 },
             )
@@ -170,7 +239,7 @@ impl TextBlock {
                 source.buffer,
                 source.range.start,
                 (width - indent - metrics.wrap_inset).max(px(1.)),
-                &presentation,
+                presentation,
                 first_indent,
             );
             let layout = text.layout();
@@ -190,30 +259,19 @@ impl TextBlock {
                 before,
                 indent,
                 first_indent,
-                map: presentation.preview.map,
+                map: std::mem::take(&mut presentation.preview.map),
                 rows: Rows::Text {
                     edges,
                     glyphs: GlyphPositions::new(layout),
                 },
             };
             (Some(text), geometry)
-        };
-        let mut block = Self {
-            text,
-            replacement: None,
-            geometry,
-            #[cfg(test)]
-            shape_count: 0,
-            code_band,
-            raw,
-            links_meta: presentation.preview.links,
-            chips: Vec::new(),
-            links: Vec::new(),
-            marker: None,
-        };
-        block.cache_decorations(source, &presentation.preview.chips, shaper, tag_colours);
-        let anchors = block.text.as_ref().map(|text| {
-            let geometry = &block.geometry;
+        }
+    }
+
+    fn row_anchors(&self, decoration: BlockDecoration) -> Option<RowAnchors> {
+        self.text.as_ref().map(|text| {
+            let geometry = &self.geometry;
             RowAnchors {
                 first_baseline: geometry.before + baseline(geometry.row_height, text.layout()),
                 marker_x: elements::marker_anchor(decoration).map_or(px(0.), |anchor| {
@@ -222,16 +280,13 @@ impl TextBlock {
                 row_count: geometry.row_count(),
                 row_height: geometry.row_height,
             }
-        });
-        block.marker =
-            elements::decoration_geometry(decoration, anchors, shaper, metrics.task_reserve);
-        block
+        })
     }
 
-    fn cache_decorations(
+    fn cache_chips(
         &mut self,
         source: SourceLine<'_>,
-        chips: &[crate::preview::Chip],
+        chips: &[Chip],
         shaper: &BlockShaper<'_>,
         tag_colours: Option<&TagColourProvider>,
     ) {
@@ -239,47 +294,26 @@ impl TextBlock {
         self.chips = chips
             .iter()
             .flat_map(|chip| {
-                let (appearance, color) = match chip.tag.as_deref() {
-                    Some(name) => {
-                        let appearance = shaper.theme.tag_chip;
-                        let color = tag::chip_colour(
-                            tag_colours.map(|provider| provider(name)),
-                            shaper.palette.primary,
-                            appearance.opacity,
-                        );
-                        (appearance.geometry, color)
-                    }
-                    None => (
-                        shaper.theme.inline_code_chip,
-                        shaper.palette.code_background,
-                    ),
-                };
+                let (appearance, color) =
+                    chip.kind
+                        .appearance(shaper.theme, shaper.palette, tag_colours);
                 self.geometry
                     .fragments(
                         source.clone(),
                         start + chip.range.start..start + chip.range.end,
                         false,
                     )
-                    .map(move |rect| {
-                        let height = (rect.size.height
-                            - shaper.theme.line_spacing
-                            - appearance.height_inset)
-                            .clamp(px(1.), rect.size.height);
-                        Placed {
-                            value: (color, appearance.corner_radius.max(px(0.))),
-                            bounds: chip::bounds(
-                                rect.origin,
-                                px(0.),
-                                rect.size.width,
-                                rect.size.height,
-                                height,
-                                appearance,
-                            ),
-                        }
+                    .map(move |rect| Placed {
+                        value: (color, appearance.corner_radius.max(px(0.))),
+                        bounds: chip::prose_bounds(rect, shaper.theme.line_spacing, appearance),
                     })
             })
             .collect();
         self.chips.sort_by_key(|item| item.bounds.top());
+    }
+
+    fn cache_links(&mut self, source: SourceLine<'_>) {
+        let start = source.range.start;
         self.links = self
             .links_meta
             .iter()

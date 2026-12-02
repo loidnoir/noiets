@@ -1,6 +1,8 @@
-use gpui::{Pixels, px};
+use gpui::Hsla;
 
-use crate::preview::{Chip, PreviewParts, TokenCx};
+use super::chip::{Chip, ChipAppearance, ChipKind};
+use crate::preview::{PreviewParts, TokenCx};
+use crate::{EditorPalette, EditorTheme};
 
 use crate::presentation::{Face, Ink, Style};
 
@@ -12,23 +14,18 @@ pub(super) fn token_style(style: &mut Style) {
 pub(super) fn token_preview(cx: &TokenCx<'_>, parts: &mut PreviewParts) {
     parts.chips.push(Chip {
         range: cx.range(),
-        tag: None,
+        kind: ChipKind::InlineCode,
     });
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ChipAppearance {
-    pub corner_radius: Pixels,
-    pub horizontal_padding: Pixels,
-    pub height_inset: Pixels,
+pub(super) fn chip_appearance(theme: &EditorTheme) -> ChipAppearance {
+    theme.inline_code_chip
 }
 
-impl Default for ChipAppearance {
-    fn default() -> Self {
-        Self {
-            corner_radius: px(2.),
-            horizontal_padding: px(1.),
-            height_inset: px(3.),
-        }
-    }
+pub(super) fn chip_colour(palette: EditorPalette) -> Hsla {
+    palette.code_background
+}
+
+pub(super) fn marker_preview(cx: &TokenCx<'_>, parts: &mut PreviewParts) {
+    parts.hidden.push(cx.range());
 }

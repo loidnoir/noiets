@@ -1,6 +1,6 @@
 use super::*;
-use crate::{EditorTheme, PreviewOptions, layout::Hit};
-use gpui::{EntityInputHandler, ScrollDelta, ScrollEvent, TestAppContext};
+use crate::{Editor, EditorTheme, PreviewOptions, document::Document, layout::Hit};
+use gpui::{EntityInputHandler, ScrollDelta, ScrollEvent, TestAppContext, point, px, size};
 use std::{
     fs,
     sync::atomic::{AtomicBool, Ordering},
@@ -43,7 +43,7 @@ fn viewport_cache_shares_resources_evicts_and_retries(cx: &mut TestAppContext) {
     );
     let (view, cx) = cx.add_window_view(|_, cx| {
         let mut editor = Editor::new(&text, EditorTheme::standard(cx), cx);
-        editor.images.byte_budget = Some(8);
+        editor.images.cache.byte_budget = Some(8);
         let (shared, far, recovered, exists) = (
             shared.0.clone(),
             far.0.clone(),
@@ -78,7 +78,7 @@ fn viewport_cache_shares_resources_evicts_and_retries(cx: &mut TestAppContext) {
             image,
             editor.images.ready("alias.bmp").unwrap()
         ));
-        assert_eq!(editor.images.decoded.len(), 1);
+        assert_eq!(editor.images.cache.len(), 1);
         assert!(editor.images.source("missing.bmp").is_none());
         for line in [1, 6, 8] {
             let buffer = editor.core.buffer();
@@ -128,6 +128,40 @@ fn viewport_cache_shares_resources_evicts_and_retries(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(
         view.read_with(cx, |editor, _| editor.images.references.is_empty()
-            && editor.images.decoded.is_empty())
+            && editor.images.cache.is_empty())
     );
+}
+
+#[test]
+fn image_reference_matches_swift_line_detection() {
+    for (line, expected) in [
+        (" ![[ file.PNG ]] ", Some("file.PNG")),
+        ("![[a.jpeg]]", Some("a.jpeg")),
+        ("![[a.gif]]", Some("a.gif")),
+        ("![[a.HEIC]]", Some("a.HEIC")),
+        ("![[a.webp]]", Some("a.webp")),
+        ("![[a.tiff]]", Some("a.tiff")),
+        ("![[a.bmp]]", Some("a.bmp")),
+        ("![[a.jpg]]", Some("a.jpg")),
+        ("![[note]]", None),
+        ("![[a.tif]]", None),
+        ("![[a.png|caption]]", None),
+        ("![[a.png]] trailing", None),
+        ("# ![[a.png]]", None),
+        (" ![猫](folder/a(b).png) ", Some("folder/a(b).png")),
+        ("![](https://host/file)", Some("https://host/file")),
+        ("![alt](picture) trailing", None),
+        ("![alt](picture) trailing )", None),
+        ("! ignored ![alt](picture)", None),
+        ("![**alt**](picture)", None),
+        ("![alt]()", None),
+        ("![a](x) ![b](y)", None),
+    ] {
+        assert_eq!(image_reference(line), expected, "{line:?}");
+    }
+    let doc = Document::new("> ![[a.png]]\n- ![[a.png]]\n# ![[a.png]]\n![[real.png]]".into());
+    assert_eq!(doc.image(0), None);
+    assert_eq!(doc.image(1), None);
+    assert_eq!(doc.image(2), None);
+    assert_eq!(doc.image(3), Some("real.png"));
 }

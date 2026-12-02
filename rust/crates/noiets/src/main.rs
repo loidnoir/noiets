@@ -11,7 +11,7 @@ use std::{
 use editor::{Editor, EditorEvent, EditorTheme, ImageSource, LinkKind, TagColourStore};
 use gpui::{
     App, AppContext, Bounds, Focusable, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
-    WindowOptions, actions, px, size,
+    WindowOptions, actions, point, px, size,
 };
 use image_paths::{ImagePaths, file_url};
 
@@ -73,7 +73,8 @@ fn main() -> ExitCode {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
                     title: Some(title.into()),
-                    ..Default::default()
+                    appears_transparent: true,
+                    traffic_light_position: Some(point(px(20.), px(18.))),
                 }),
                 ..Default::default()
             },
@@ -119,7 +120,9 @@ fn main() -> ExitCode {
             },
         )
         .expect("could not open the Noiets window");
-        cx.activate(true);
+        if env::var_os("NOIETS_BACKGROUND").is_none() {
+            cx.activate(true);
+        }
     });
     ExitCode::SUCCESS
 }

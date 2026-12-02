@@ -1,8 +1,10 @@
+use std::ops::Range;
+
 use gpui::{
     App, Bounds, ContentMask, Context, CursorStyle, Element, ElementId, ElementInputHandler,
-    Entity, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, LayoutId, MouseButton,
-    MouseMoveEvent, MouseUpEvent, Pixels, Style, Window, div, fill, point, prelude::*, px,
-    relative, size,
+    Entity, GlobalElementId, Hitbox, HitboxBehavior, ImageId, InspectorElementId, LayoutId,
+    MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Point, Style, Window, div, fill, point,
+    prelude::*, px, relative, size,
 };
 
 use crate::{
@@ -11,6 +13,9 @@ use crate::{
     keys::KEY_CONTEXT,
     layout::Replacement,
 };
+
+const IME_UNDERLINE_BOTTOM_INSET: Pixels = px(2.);
+const IME_UNDERLINE_THICKNESS: Pixels = px(1.);
 
 struct EditorElement(Entity<Editor>);
 
@@ -140,54 +145,19 @@ impl Editor {
         let visible = self
             .layout
             .intersecting_blocks(self.scroll..self.scroll + viewport.size.height);
-        let chip_padding = self
-            .theme
-            .tag_chip
-            .geometry
-            .horizontal_padding
-            .max(self.theme.inline_code_chip.horizontal_padding)
-            .max(px(0.));
-        let chip_viewport = Bounds::new(
-            viewport.origin - point(chip_padding, px(0.)),
-            size(
-                viewport.size.width + chip_padding * 2.,
-                viewport.size.height,
-            ),
-        )
-        .intersect(&bounds);
-        window.with_content_mask(
-            Some(ContentMask {
-                bounds: chip_viewport,
-            }),
-            |window| {
-                for index in visible.clone() {
-                    for ((color, radius), bounds) in self
-                        .layout
-                        .chips(index, self.scroll..self.scroll + viewport.size.height)
-                    {
-                        chip::paint(bounds, origin, color, radius, window);
-                    }
-                }
-            },
+        self.paint_chips(
+            visible.clone(),
+            self.scroll..self.scroll + viewport.size.height,
+            chip::viewport(viewport, bounds, &self.theme),
+            origin,
+            window,
         );
-        let mut failed_images = Vec::new();
-        let replacement_viewport = self.replacement_viewport(viewport);
-        window.with_content_mask(
-            Some(ContentMask {
-                bounds: replacement_viewport,
-            }),
-            |window| {
-                for index in visible.clone() {
-                    let block_origin = origin + point(px(0.), self.layout.top(index));
-                    match &self.layout.block(index).replacement {
-                        Some(Replacement::Grid(grid)) => grid.paint(block_origin, window, cx),
-                        Some(Replacement::Image(image)) => {
-                            failed_images.extend(image.paint(block_origin, window))
-                        }
-                        _ => {}
-                    }
-                }
-            },
+        let failed_images = self.paint_replacements(
+            visible.clone(),
+            self.replacement_viewport(viewport),
+            origin,
+            window,
+            cx,
         );
         for index in visible {
             let clip = self.line_viewport(index, viewport);
@@ -214,8 +184,12 @@ impl Editor {
                 if let Some(marked) = &marked {
                     for fragment in self.layout.fragments(buffer, index, marked.clone(), false) {
                         let underline = Bounds::new(
-                            origin + point(fragment.left(), fragment.bottom() - px(2.)),
-                            size(fragment.size.width, px(1.)),
+                            origin
+                                + point(
+                                    fragment.left(),
+                                    fragment.bottom() - IME_UNDERLINE_BOTTOM_INSET,
+                                ),
+                            size(fragment.size.width, IME_UNDERLINE_THICKNESS),
                         );
                         window.paint_quad(fill(underline, palette.editor_text));
                     }
@@ -237,6 +211,48 @@ impl Editor {
         for id in failed_images {
             self.image_paint_failed(id, cx);
         }
+    }
+
+    fn paint_chips(
+        &self,
+        visible: Range<usize>,
+        y: Range<Pixels>,
+        clip: Bounds<Pixels>,
+        origin: Point<Pixels>,
+        window: &mut Window,
+    ) {
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            for index in visible {
+                for ((color, radius), bounds) in self.layout.chips(index, y.clone()) {
+                    chip::paint(bounds, origin, color, radius, window);
+                }
+            }
+        });
+    }
+
+    fn paint_replacements(
+        &self,
+        visible: Range<usize>,
+        clip: Bounds<Pixels>,
+        origin: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<ImageId> {
+        let mut failed_images = Vec::new();
+        window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
+            for index in visible {
+                let block_origin = origin + point(px(0.), self.layout.top(index));
+                match &self.layout.block(index).replacement {
+                    Some(Replacement::Grid(grid)) => grid.paint(block_origin, window, cx),
+                    Some(Replacement::Image(image)) => {
+                        failed_images.extend(image.paint(block_origin, window))
+                    }
+                    None | Some(Replacement::TableDelimiter | Replacement::FencePadding { .. }) => {
+                    }
+                }
+            }
+        });
+        failed_images
     }
 }
 
