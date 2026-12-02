@@ -1,0 +1,18 @@
+[package]
+name = "editor"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+editor_core = { path = "../editor_core" }
+gpui.workspace = true
+markdown = { path = "../markdown" }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform.workspace = true
+
+[[test]]
+name = "geometry"
+harness = false
