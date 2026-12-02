@@ -6,35 +6,38 @@ use crate::{
     fonts::EditorFonts,
 };
 
-const ACCENT: u32 = 0x5faaec;
-const EDITOR_BACKGROUND_LIGHT: u32 = 0xf8f7f5;
-const EDITOR_BACKGROUND_DARK: u32 = 0x252525;
-const EDITOR_TEXT_LIGHT: u32 = 0x292929;
-const EDITOR_TEXT_DARK: u32 = 0xdbdbdb;
-const MUTED_LIGHT: u32 = 0xadadad;
-const MUTED_DARK: u32 = 0x737373;
-const MATH_LIGHT: u32 = 0xb84059;
-const MATH_DARK: u32 = 0xe6828c;
-const CODE_BACKGROUND_LIGHT: u32 = 0xeeeeee;
-const CODE_BACKGROUND_DARK: u32 = 0x1d1d1d;
-const HIGHLIGHT_BACKGROUND_LIGHT: u32 = 0xfff299;
-const HIGHLIGHT_BACKGROUND_DARK: u32 = 0x6b5e1f;
-const CODE_KEYWORD_LIGHT: u32 = 0x9c268c;
-const CODE_KEYWORD_DARK: u32 = 0xfc5d7c;
-const CODE_TYPE_LIGHT: u32 = 0x296b9e;
-const CODE_TYPE_DARK: u32 = 0x76cce0;
-const CODE_STRING_LIGHT: u32 = 0xbf4729;
-const CODE_STRING_DARK: u32 = 0xe7c664;
-const CODE_COMMENT_LIGHT: u32 = 0x949494;
-const CODE_COMMENT_DARK: u32 = 0x7f8490;
-const CODE_NUMBER_LIGHT: u32 = 0x267366;
-const CODE_NUMBER_DARK: u32 = 0xb39df3;
-const CODE_PROPERTY_LIGHT: u32 = 0x296b9e;
-const CODE_PROPERTY_DARK: u32 = 0x9ed072;
-const SELECTION_LIGHT: u32 = 0xb3d7ff;
-const SELECTION_DARK: u32 = 0x3f638b;
-const MODE_INSERT: u32 = 0xcf503a;
-const MODE_VISUAL: u32 = 0x8d53d4;
+const ACCENT_LIGHT: u32 = 0x325cc0;
+const ACCENT_DARK: u32 = 0x8ebeec;
+const EDITOR_BACKGROUND_LIGHT: u32 = 0xf7f7f7;
+const EDITOR_BACKGROUND_DARK: u32 = 0x101010;
+const EDITOR_TEXT_LIGHT: u32 = 0x000000;
+const EDITOR_TEXT_DARK: u32 = 0xb0b0b0;
+const MUTED_LIGHT: u32 = 0x696969;
+const MUTED_DARK: u32 = 0x777777;
+const MATH_LIGHT: u32 = 0x7a3e9d;
+const MATH_DARK: u32 = 0xd9ba73;
+const CODE_BACKGROUND_LIGHT: u32 = 0xe2eeee;
+const CODE_BACKGROUND_DARK: u32 = 0x272727;
+const HIGHLIGHT_BACKGROUND_LIGHT: u32 = 0xd3e2cd;
+const HIGHLIGHT_BACKGROUND_DARK: u32 = 0x28362d;
+const CODE_KEYWORD_LIGHT: u32 = 0x525252;
+const CODE_KEYWORD_DARK: u32 = 0x777777;
+const CODE_TYPE_LIGHT: u32 = 0x708b8d;
+const CODE_TYPE_DARK: u32 = 0x777777;
+const CODE_STRING_LIGHT: u32 = 0x448c27;
+const CODE_STRING_DARK: u32 = 0xffffff;
+const CODE_COMMENT_LIGHT: u32 = 0x696969;
+const CODE_COMMENT_DARK: u32 = 0x50585d;
+const CODE_NUMBER_LIGHT: u32 = 0x7a3e9d;
+const CODE_NUMBER_DARK: u32 = 0xd9ba73;
+const CODE_PROPERTY_LIGHT: u32 = 0x325cc0;
+const CODE_PROPERTY_DARK: u32 = 0xffffff;
+const SELECTION_LIGHT: u32 = 0xbfd9d9;
+const SELECTION_DARK: u32 = 0x474747;
+const MODE_INSERT_LIGHT: u32 = 0xd13e23;
+const MODE_INSERT_DARK: u32 = 0xff7676;
+const MODE_VISUAL_LIGHT: u32 = 0x7a3e9d;
+const MODE_VISUAL_DARK: u32 = 0x458ee6;
 const TAG_BASE_HUES: [u32; 16] = [
     0xde2618, 0xd14917, 0xd9c50f, 0xb0c41a, 0x8dd10f, 0x0fd13c, 0x1ad986, 0x0dd6bb, 0x0dc1e0,
     0x0d8ce0, 0x1857d6, 0x6019e3, 0x8814db, 0xd52ef2, 0xe629b6, 0xe82771,
@@ -69,7 +72,7 @@ pub struct EditorPalette {
 impl EditorPalette {
     fn standard(dark: bool) -> Self {
         let color = |light, night| rgb(if dark { night } else { light }).into();
-        let primary = rgb(ACCENT).into();
+        let primary = color(ACCENT_LIGHT, ACCENT_DARK);
         Self {
             primary,
             editor_background: color(EDITOR_BACKGROUND_LIGHT, EDITOR_BACKGROUND_DARK),
@@ -85,8 +88,8 @@ impl EditorPalette {
             code_number: color(CODE_NUMBER_LIGHT, CODE_NUMBER_DARK),
             code_property: color(CODE_PROPERTY_LIGHT, CODE_PROPERTY_DARK),
             selection: color(SELECTION_LIGHT, SELECTION_DARK),
-            mode_insert: rgb(MODE_INSERT).into(),
-            mode_visual: rgb(MODE_VISUAL).into(),
+            mode_insert: color(MODE_INSERT_LIGHT, MODE_INSERT_DARK),
+            mode_visual: color(MODE_VISUAL_LIGHT, MODE_VISUAL_DARK),
             caret: primary,
         }
     }

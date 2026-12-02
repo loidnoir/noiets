@@ -16,46 +16,27 @@ fn raw_editor(text: &str, cx: &mut Context<Editor>) -> Editor {
 }
 
 #[gpui::test]
-fn theme_matches_swift_roles(cx: &mut TestAppContext) {
+fn theme_defines_palette_and_font_roles(cx: &mut TestAppContext) {
     let theme = cx.update(|cx| EditorTheme::standard(cx));
     for (appearance, expected) in [
         (
             WindowAppearance::Light,
             [
-                [0.972, 0.970, 0.962],
-                [0.16; 3],
-                [0.68; 3],
-                [0.72, 0.25, 0.35],
-                [0.935; 3],
-                [1., 0.95, 0.60],
-                [0.61, 0.15, 0.55],
-                [0.16, 0.42, 0.62],
-                [0.75, 0.28, 0.16],
-                [0.58; 3],
-                [0.15, 0.45, 0.40],
-                [0.16, 0.42, 0.62],
+                0xf7f7f7, 0x000000, 0x696969, 0x7a3e9d, 0xe2eeee, 0xd3e2cd, 0x525252, 0x708b8d,
+                0x448c27, 0x696969, 0x7a3e9d, 0x325cc0, 0x325cc0, 0x325cc0, 0xbfd9d9, 0xd13e23,
+                0x7a3e9d,
             ],
         ),
         (
             WindowAppearance::Dark,
             [
-                [0.145; 3],
-                [0.86; 3],
-                [0.45; 3],
-                [0.90, 0.51, 0.55],
-                [29. / 255.; 3],
-                [0.42, 0.37, 0.12],
-                [0.988, 0.365, 0.486],
-                [0.463, 0.800, 0.878],
-                [0.906, 0.776, 0.392],
-                [0.498, 0.518, 0.565],
-                [0.702, 0.616, 0.953],
-                [0.620, 0.816, 0.447],
+                0x101010, 0xb0b0b0, 0x777777, 0xd9ba73, 0x272727, 0x28362d, 0x777777, 0x777777,
+                0xffffff, 0x50585d, 0xd9ba73, 0xffffff, 0x8ebeec, 0x8ebeec, 0x474747, 0xff7676,
+                0x458ee6,
             ],
         ),
     ] {
         let palette = theme.palette(appearance);
-        let accent = [95. / 255., 170. / 255., 236. / 255.];
         let actual = [
             palette.editor_background,
             palette.editor_text,
@@ -69,20 +50,22 @@ fn theme_matches_swift_roles(cx: &mut TestAppContext) {
             palette.code_comment,
             palette.code_number,
             palette.code_property,
+            palette.primary,
+            palette.caret,
+            palette.selection,
+            palette.mode_insert,
+            palette.mode_visual,
         ];
-        for (actual, expected) in actual.into_iter().zip(expected).chain([
-            (palette.primary, accent),
-            (palette.caret, accent),
-            (palette.mode_insert, [207. / 255., 80. / 255., 58. / 255.]),
-            (palette.mode_visual, [141. / 255., 83. / 255., 212. / 255.]),
-        ]) {
-            let Rgba { r, g, b, a } = actual.into();
-            for (channel, expected) in [r, g, b].into_iter().zip(expected) {
-                let quantized = (expected * 255_f32).round() / 255.;
-                assert!((channel - quantized).abs() < 0.000001);
-                assert!((channel - expected).abs() <= 0.5 / 255. + f32::EPSILON);
+        for (actual, expected) in actual.into_iter().zip(expected) {
+            let (actual, expected) = (Rgba::from(actual), gpui::rgb(expected));
+            for (channel, expected) in [
+                (actual.r, expected.r),
+                (actual.g, expected.g),
+                (actual.b, expected.b),
+            ] {
+                assert!((channel - expected).abs() <= 0.5 / 255.);
             }
-            assert_eq!(a, 1.);
+            assert_eq!(actual.a, 1.);
         }
     }
     assert_eq!(
