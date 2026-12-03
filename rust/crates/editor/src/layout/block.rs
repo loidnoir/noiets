@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use gpui::{App, Bounds, Hsla, Pixels, Point, Window, point, px};
+use gpui::{App, Bounds, Hsla, ImageId, Pixels, Point, Window, point, px};
 
 use crate::{
     EditorTheme, TagColourProvider,
@@ -40,6 +40,7 @@ pub(crate) enum Replacement {
     TableDelimiter,
     FencePadding { height: Pixels, indent: Pixels },
     Image(ImageRow),
+    GeneratedImage(ImageRow),
 }
 
 pub(super) fn replacement_for(
@@ -56,6 +57,10 @@ pub(super) fn replacement_for(
             GridRow::shape(table, row, shaper, style.tag_colours)
                 .map_or(Replacement::TableDelimiter, Replacement::Grid),
         )
+    } else if let Some(generated) = document.generated(index)
+        && let Some(replacement) = elements::generated_display(generated, style)
+    {
+        Some(replacement)
     } else {
         document
             .image(index)
@@ -70,7 +75,7 @@ impl Replacement {
             Self::Grid(_) => theme.table.row_height,
             Self::TableDelimiter => theme.table.delimiter_height,
             Self::FencePadding { height, .. } => *height,
-            Self::Image(image) => image.height(),
+            Self::Image(image) | Self::GeneratedImage(image) => image.height(),
         }
     }
 }
@@ -128,6 +133,7 @@ impl TextBlock {
                 first_indent: px(0.),
                 map,
                 rows,
+                expanded: Default::default(),
             },
             #[cfg(test)]
             shape_count: 0,
@@ -232,6 +238,7 @@ impl TextBlock {
                     first_indent,
                     map: std::mem::take(&mut presentation.preview.map),
                     rows: Rows::Replacement,
+                    expanded: Default::default(),
                 },
             )
         } else {
@@ -257,8 +264,12 @@ impl TextBlock {
                 x: layout.width,
             }])
             .collect();
+            let expanded = text.row_metrics();
+            let height = expanded
+                .last()
+                .map_or(row_height * (edges.len() - 1), |row| row.top + row.height);
             let geometry = SourceGeometry {
-                height: before + row_height * (edges.len() - 1) + after,
+                height: before + height + after,
                 row_height,
                 before,
                 indent,
@@ -267,7 +278,9 @@ impl TextBlock {
                 rows: Rows::Text {
                     edges,
                     glyphs: GlyphPositions::new(layout),
+                    boxes: text.boxes().cloned().collect(),
                 },
+                expanded,
             };
             (Some(text), geometry)
         }
@@ -277,12 +290,19 @@ impl TextBlock {
         self.text.as_ref().map(|text| {
             let geometry = &self.geometry;
             RowAnchors {
-                first_baseline: geometry.before + baseline(geometry.row_height, text.layout()),
+                first_baseline: geometry.before
+                    + geometry.expanded.first().map_or_else(
+                        || baseline(geometry.row_height, text.layout()),
+                        |row| row.baseline,
+                    ),
                 marker_x: elements::marker_anchor(decoration).map_or(px(0.), |anchor| {
                     geometry.x_for_column(0, geometry.map.to_display(anchor))
                 }),
                 row_count: geometry.row_count(),
-                row_height: geometry.row_height,
+                row_height: geometry
+                    .expanded
+                    .first()
+                    .map_or(geometry.row_height, |row| row.height),
             }
         })
     }
@@ -333,6 +353,23 @@ impl TextBlock {
             })
             .collect();
         self.links.sort_by_key(|item| item.bounds.top());
+    }
+
+    pub fn paint_boxes(
+        &self,
+        origin: Point<Pixels>,
+        window: &mut Window,
+        failed: &mut Vec<ImageId>,
+    ) {
+        if let Some(text) = &self.text {
+            let geometry = &self.geometry;
+            text.paint_boxes(
+                origin + point(geometry.indent, geometry.before),
+                geometry.first_indent,
+                window,
+                failed,
+            );
+        }
     }
 
     pub fn paint(

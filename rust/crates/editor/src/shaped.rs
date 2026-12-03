@@ -1,16 +1,16 @@
-use std::{cell::OnceCell, sync::Arc};
+use std::{cell::OnceCell, ops::Range, sync::Arc};
 
 use editor_core::Buffer;
 use gpui::{
-    App, LineLayout, Pixels, Point, ShapedLine, SharedString, TextAlign, TextRun, Window,
-    WindowTextSystem, WrappedLine, point, px,
+    App, Bounds, ImageId, LineLayout, Pixels, Point, RenderImage, ShapedLine, SharedString, Size,
+    TextAlign, TextRun, Window, WindowTextSystem, WrappedLine, point, px,
 };
 
 use crate::{
     EditorPalette, EditorTheme, FontRole,
     display_map::DisplayMap,
-    elements::{heading, highlight, math, strikethrough, syntax, underline},
-    presentation::{Face, Ink, Presentation},
+    elements::{self, heading, highlight, strikethrough, underline},
+    presentation::{Face, Presentation},
 };
 
 #[derive(Clone, Copy)]
@@ -29,6 +29,41 @@ pub(crate) struct MixedLine {
     text: SharedString,
     geometry: Arc<LineLayout>,
     pieces: Vec<Piece>,
+    boxes: Vec<InlinePlacement>,
+    rows: Arc<[RowMetrics]>,
+}
+
+pub(crate) struct InlineBox {
+    pub source: Range<usize>,
+    pub image: Arc<RenderImage>,
+    pub size: Size<Pixels>,
+    pub ascent: Pixels,
+    pub padding: Pixels,
+}
+
+#[derive(Clone)]
+pub(crate) struct BoxEdges {
+    pub source: Range<usize>,
+    pub display: Range<usize>,
+    pub x: Pixels,
+    pub width: Pixels,
+}
+
+struct InlinePlacement {
+    edges: BoxEdges,
+    image: Arc<RenderImage>,
+    size: Size<Pixels>,
+    ascent: Pixels,
+    padding: Pixels,
+    row: usize,
+    row_x: Pixels,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RowMetrics {
+    pub top: Pixels,
+    pub height: Pixels,
+    pub baseline: Pixels,
 }
 
 struct Piece {
@@ -38,7 +73,8 @@ struct Piece {
     centered_cap_height: Option<Pixels>,
 }
 
-struct SizeGroup {
+struct SizeGroup<'a> {
+    object: Option<&'a InlineBox>,
     size: Pixels,
     nominal_size: Pixels,
     end: usize,
@@ -74,7 +110,8 @@ impl BlockShaper<'_> {
         let base_font = text_system.resolve_font(&base.font);
         let ascent = text_system.ascent(base_font, base_size);
         let descent = text_system.descent(base_font, base_size).abs();
-        let (shaped, edges, ascent, descent) = if groups.len() <= 1
+        let (mut shaped, edges, ascent, descent) = if presentation.boxes.is_empty()
+            && groups.len() <= 1
             && groups
                 .first()
                 .is_none_or(|group| group.size == group.nominal_size)
@@ -117,15 +154,61 @@ impl BlockShaper<'_> {
             (ShapedBlock::Mixed(mixed), edges, ascent, descent)
         };
         let row_height = ((ascent + descent).ceil() + theme.line_spacing).max(px(1.));
+        if let ShapedBlock::Mixed(mixed) = &mut shaped {
+            mixed.measure_rows(
+                edges.len() + 1,
+                ascent,
+                descent,
+                row_height,
+                theme.line_spacing,
+            );
+        }
         (shaped, edges, row_height)
     }
 
-    fn size_groups(&self, presentation: &Presentation, text_len: usize) -> Vec<SizeGroup> {
+    fn size_groups<'a>(
+        &self,
+        presentation: &'a Presentation,
+        text_len: usize,
+    ) -> Vec<SizeGroup<'a>> {
         let stop = presentation.column_stop;
         let Self { theme, palette, .. } = self;
         let mut groups = Vec::<SizeGroup>::new();
         let mut offset = 0;
-        for styled in &presentation.runs {
+        let map = &presentation.preview.map;
+        let mut boxes = presentation
+            .boxes
+            .iter()
+            .map(|item| {
+                (
+                    map.to_display(item.source.start)..map.to_display(item.source.end),
+                    item,
+                )
+            })
+            .peekable();
+        let mut runs = presentation.runs.iter().peekable();
+        while let Some(styled) = runs.peek() {
+            if let Some((span, item)) = boxes.peek().filter(|(span, _)| span.start == offset) {
+                groups.push(SizeGroup {
+                    object: Some(item),
+                    size: px(0.),
+                    nominal_size: px(0.),
+                    end: span.end,
+                    runs: Vec::new(),
+                    minimum_width: px(0.),
+                    trailing_pad: px(0.),
+                });
+                offset = span.end;
+                boxes.next();
+                continue;
+            }
+            if styled.end <= offset {
+                runs.next();
+                continue;
+            }
+            let end = boxes
+                .peek()
+                .map_or(styled.end, |(span, _)| span.start.min(styled.end));
             let role = role(theme, styled.style.face);
             let mut font = role.font.clone();
             if styled.style.bold {
@@ -134,21 +217,17 @@ impl BlockShaper<'_> {
             if styled.style.italic {
                 font = font.italic();
             }
-            let color = match styled.style.ink {
-                Ink::Text => palette.editor_text,
-                Ink::Muted => palette.muted,
-                Ink::Accent => palette.primary,
-                Ink::Math => math::colour(palette),
-                Ink::Syntax(kind) => syntax::colour(kind, palette),
-            };
+            let color = elements::ink_colour(styled.style.ink, palette);
             let nominal_size = role.size.max(px(1.));
             let size = styled.style.text_size(nominal_size, theme.tag_chip);
             if groups.last().is_none_or(|group| {
-                group.size != size
+                group.object.is_some()
+                    || group.size != size
                     || group.nominal_size != nominal_size
                     || stop.is_some_and(|stop| stop.column == offset)
             }) {
                 groups.push(SizeGroup {
+                    object: None,
                     size,
                     nominal_size,
                     end: offset,
@@ -159,14 +238,14 @@ impl BlockShaper<'_> {
             }
             let group = groups.last_mut().unwrap();
             group.runs.push(TextRun {
-                len: styled.end - offset,
+                len: end - offset,
                 font,
                 color,
                 background_color: highlight::background(styled.style.highlight, palette),
                 strikethrough: strikethrough::text_style(styled.style.strike, theme.strikethrough),
                 underline: underline::text_style(styled.style.underline, theme.underline, color),
             });
-            offset = styled.end;
+            offset = end;
             group.end = offset;
             if let Some(stop) = stop.filter(|stop| stop.column == offset) {
                 group.minimum_width = stop.minimum_width;
@@ -199,6 +278,22 @@ impl ShapedBlock {
         }
     }
 
+    pub fn row_metrics(&self) -> Arc<[RowMetrics]> {
+        match self {
+            Self::Mixed(mixed) => mixed.rows.clone(),
+            Self::Uniform(_) => Arc::from([]),
+        }
+    }
+
+    pub fn boxes(&self) -> impl Iterator<Item = &BoxEdges> {
+        match self {
+            Self::Mixed(mixed) => mixed.boxes.as_slice(),
+            Self::Uniform(_) => &[],
+        }
+        .iter()
+        .map(|placement| &placement.edges)
+    }
+
     pub fn paint(
         &self,
         origin: Point<Pixels>,
@@ -224,10 +319,20 @@ impl ShapedBlock {
                 }
             }
             Self::Mixed(mixed) => {
-                let row_baseline = baseline(row_height, &mixed.geometry);
                 for piece in &mixed.pieces {
                     let inset = if piece.row == 0 { first_inset } else { px(0.) };
-                    let row = origin + point(piece.x + inset, row_height * piece.row);
+                    let metrics =
+                        mixed
+                            .rows
+                            .get(piece.row)
+                            .copied()
+                            .unwrap_or_else(|| RowMetrics {
+                                top: row_height * piece.row,
+                                height: row_height,
+                                baseline: baseline(row_height, &mixed.geometry),
+                            });
+                    let row_height = metrics.height;
+                    let row = origin + point(piece.x + inset, metrics.top);
                     if background {
                         let _ = piece.line.paint_background(
                             row,
@@ -240,7 +345,7 @@ impl ShapedBlock {
                     } else {
                         let target = piece
                             .centered_cap_height
-                            .map_or(row_baseline, |cap| (row_height + cap) / 2.);
+                            .map_or(metrics.baseline, |cap| (row_height + cap) / 2.);
                         let offset = target - baseline(row_height, &piece.line);
                         let _ = piece.line.paint(
                             row + point(px(0.), offset),
@@ -255,6 +360,53 @@ impl ShapedBlock {
             }
         }
     }
+
+    pub fn paint_boxes(
+        &self,
+        origin: Point<Pixels>,
+        first_inset: Pixels,
+        window: &mut Window,
+        failed: &mut Vec<ImageId>,
+    ) {
+        let Self::Mixed(mixed) = self else {
+            return;
+        };
+        for item in &mixed.boxes {
+            let bounds = item.bounds(origin, first_inset, mixed.rows[item.row]);
+            if window
+                .paint_image(
+                    bounds,
+                    bounds,
+                    Default::default(),
+                    item.image.clone(),
+                    0,
+                    false,
+                )
+                .is_err()
+            {
+                failed.push(item.image.id);
+            }
+        }
+    }
+}
+
+impl InlinePlacement {
+    fn bounds(
+        &self,
+        origin: Point<Pixels>,
+        first_inset: Pixels,
+        metrics: RowMetrics,
+    ) -> Bounds<Pixels> {
+        let inset = if self.row == 0 { first_inset } else { px(0.) };
+        Bounds::new(
+            origin
+                + point(
+                    self.edges.x - self.row_x + inset + self.padding,
+                    metrics.top + metrics.baseline - self.ascent,
+                ),
+            self.size,
+        )
+    }
 }
 
 pub(crate) fn baseline(height: Pixels, layout: &LineLayout) -> Pixels {
@@ -267,22 +419,68 @@ impl MixedLine {
         start: usize,
         text: SharedString,
         widths: (Pixels, Pixels),
-        groups: Vec<SizeGroup>,
+        groups: Vec<SizeGroup<'_>>,
         text_system: &WindowTextSystem,
         map: &DisplayMap,
     ) -> (Self, Vec<RowEdge>) {
-        let (geometry, groups) = shape_mixed_groups(&text, groups, text_system);
-        let breaks = mixed_wraps(&geometry, buffer, start, &text, widths, map);
+        let (geometry, groups, mut boxes) = shape_mixed_groups(&text, groups, text_system);
+        let breaks = mixed_wraps(&geometry, buffer, start, &text, widths, map, &boxes);
         let pieces = split_mixed_groups(groups, &breaks);
+        for item in &mut boxes {
+            item.row = breaks.partition_point(|edge| edge.column <= item.edges.display.start);
+            item.row_x = item
+                .row
+                .checked_sub(1)
+                .map_or(px(0.), |index| breaks[index].x);
+        }
         (
             Self {
                 #[cfg(test)]
                 text,
                 geometry: Arc::new(geometry),
                 pieces,
+                boxes,
+                rows: Arc::from([]),
             },
             breaks,
         )
+    }
+
+    fn measure_rows(
+        &mut self,
+        count: usize,
+        ascent: Pixels,
+        descent: Pixels,
+        normal: Pixels,
+        spacing: Pixels,
+    ) {
+        if self.boxes.is_empty() {
+            return;
+        }
+        let mut metrics = vec![(ascent, descent, px(0.)); count];
+        for item in &self.boxes {
+            let (above, below, tallest) = &mut metrics[item.row];
+            *above = (*above).max(item.ascent);
+            *below = (*below).max(item.size.height - item.ascent);
+            *tallest = (*tallest).max(item.size.height);
+        }
+        let mut top = px(0.);
+        self.rows = metrics
+            .into_iter()
+            .map(|(ascent, descent, tallest)| {
+                let height = ((ascent + descent).ceil() + spacing)
+                    .max(tallest)
+                    .max(normal);
+                let baseline = (height + ascent - descent) / 2.;
+                let row = RowMetrics {
+                    top,
+                    height,
+                    baseline,
+                };
+                top += height;
+                row
+            })
+            .collect();
     }
 }
 
@@ -294,7 +492,7 @@ struct ShapedGroup {
     centered_cap_height: Option<Pixels>,
 }
 
-impl SizeGroup {
+impl SizeGroup<'_> {
     fn row_metrics(&self, line: &ShapedLine, text_system: &WindowTextSystem) -> (Pixels, Pixels) {
         if self.size == self.nominal_size {
             return (line.ascent, line.descent);
@@ -312,16 +510,37 @@ impl SizeGroup {
 
 fn shape_mixed_groups(
     text: &str,
-    groups: Vec<SizeGroup>,
+    groups: Vec<SizeGroup<'_>>,
     text_system: &WindowTextSystem,
-) -> (LineLayout, Vec<ShapedGroup>) {
+) -> (LineLayout, Vec<ShapedGroup>, Vec<InlinePlacement>) {
     let mut geometry = LineLayout {
         len: text.len(),
         ..Default::default()
     };
     let mut offset = 0;
     let mut shaped_groups = Vec::with_capacity(groups.len());
+    let mut boxes = Vec::new();
     for group in groups {
+        if let Some(item) = group.object {
+            let width = item.size.width + item.padding * 2.;
+            boxes.push(InlinePlacement {
+                edges: BoxEdges {
+                    source: item.source.clone(),
+                    display: offset..group.end,
+                    x: geometry.width,
+                    width,
+                },
+                image: item.image.clone(),
+                size: item.size,
+                ascent: item.ascent,
+                padding: item.padding,
+                row: 0,
+                row_x: px(0.),
+            });
+            geometry.width += width;
+            offset = group.end;
+            continue;
+        }
         let line = text_system.shape_line(
             text[offset..group.end].to_owned().into(),
             group.size,
@@ -358,7 +577,7 @@ fn shape_mixed_groups(
         });
         offset = group.end;
     }
-    (geometry, shaped_groups)
+    (geometry, shaped_groups, boxes)
 }
 
 fn split_mixed_groups(shaped_groups: Vec<ShapedGroup>, breaks: &[RowEdge]) -> Vec<Piece> {
@@ -385,7 +604,7 @@ fn split_mixed_groups(shaped_groups: Vec<ShapedGroup>, breaks: &[RowEdge]) -> Ve
                     centered_cap_height,
                 });
             }
-            from = edge.column;
+            from = from.max(edge.column);
             row_x = edge.x;
             row += 1;
         }
@@ -414,6 +633,7 @@ fn mixed_wraps(
     text: &str,
     (width, first_inset): (Pixels, Pixels),
     map: &DisplayMap,
+    boxes: &[InlinePlacement],
 ) -> Vec<RowEdge> {
     if layout.width + first_inset <= width {
         return Vec::new();
@@ -428,7 +648,7 @@ fn mixed_wraps(
     let mut edges = Vec::new();
     let mut grapheme = start;
     let mut last_x = px(0.);
-    let mut clusters = glyphs
+    let mut clusters: Vec<_> = glyphs
         .into_iter()
         .filter_map(|glyph| {
             let source = start + map.to_source(glyph.index, true);
@@ -444,7 +664,29 @@ fn mixed_wraps(
                 x: last_x,
             })
         })
-        .peekable();
+        .collect();
+    if !boxes.is_empty() {
+        let anchors = boxes.iter().flat_map(|item| {
+            let edge = &item.edges;
+            [
+                RowEdge {
+                    column: edge.display.start,
+                    x: edge.x,
+                },
+                RowEdge {
+                    column: edge.display.end,
+                    x: edge.x + edge.width,
+                },
+            ]
+        });
+        clusters = anchors
+            .filter(|edge| edge.column < layout.len)
+            .chain(clusters)
+            .collect();
+        clusters.sort_by_key(|edge| edge.column);
+        clusters.dedup_by_key(|edge| edge.column);
+    }
+    let mut clusters = clusters.into_iter().peekable();
     let mut row_start = RowEdge {
         column: 0,
         x: px(0.),
@@ -461,9 +703,13 @@ fn mixed_wraps(
             width
         };
         if right - row_start.x > available && edge.column > row_start.column {
+            let entering_box = boxes
+                .binary_search_by_key(&edge.column, |item| item.edges.display.start)
+                .is_ok();
+            let follows_oversized = !boxes.is_empty() && edge.x - row_start.x > available;
             row_start = word_edge
                 .take()
-                .filter(|word| right - word.x <= width)
+                .filter(|word| !entering_box && !follows_oversized && right - word.x <= width)
                 .unwrap_or(edge);
             edges.push(row_start);
         }

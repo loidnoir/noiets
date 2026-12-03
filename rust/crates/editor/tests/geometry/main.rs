@@ -2,6 +2,7 @@ mod decorations;
 mod fonts;
 mod helpers;
 mod images;
+mod math;
 mod navigation;
 mod tables;
 mod tags;
@@ -47,6 +48,10 @@ fn main() {
         image_open_and_viewport_demand,
         local_images_replace_source_and_emit_events,
         loading_an_image_preserves_the_scrolled_block,
+        math::inline_box_baseline_width_hits_and_selection,
+        math::tall_atomic_boxes_wrap_without_expanding_other_rows,
+        math::oversized_inline_box_wraps_alone_and_clips_selection,
+        math::display_block_fit_alignment_and_collapsed_rows,
         equal_code_band_padding,
         preview_draws_joined_quote_bars_and_wrapped_chips,
         hidden_caret_edges_survive_edit_and_undo,

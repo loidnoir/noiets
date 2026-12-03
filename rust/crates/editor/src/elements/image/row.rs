@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use gpui::{Bounds, ImageId, Pixels, Point, RenderImage, Window, point, px, size};
+use gpui::{Bounds, ImageId, Pixels, Point, RenderImage, Size, Window, point, px, size};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageAppearance {
@@ -31,11 +31,18 @@ impl ImageRow {
         let scale = 1_f32
             .min(appearance.max_width.as_f32() / width)
             .min(appearance.max_height.as_f32() / height);
-        let bounds = Bounds::new(
+        Self::at(
+            image,
             point(px(0.), appearance.vertical_margin),
             size(px(width * scale), px(height * scale)),
-        );
-        Self { bounds, image }
+        )
+    }
+
+    pub fn at(image: Arc<RenderImage>, origin: Point<Pixels>, size: Size<Pixels>) -> Self {
+        Self {
+            bounds: Bounds::new(origin, size),
+            image,
+        }
     }
 
     pub fn height(&self) -> Pixels {

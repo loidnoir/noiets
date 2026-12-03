@@ -1,9 +1,12 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use editor_core::Buffer;
 use gpui::{Bounds, LineLayout, Pixels, Point, point, px, size};
 
-use crate::{display_map::DisplayMap, shaped::RowEdge};
+use crate::{
+    display_map::DisplayMap,
+    shaped::{BoxEdges, RowEdge, RowMetrics},
+};
 
 use super::{LayoutCache, Replacement};
 
@@ -36,12 +39,14 @@ pub(super) struct SourceGeometry {
     pub(super) first_indent: Pixels,
     pub(super) map: DisplayMap,
     pub(super) rows: Rows,
+    pub(super) expanded: Arc<[RowMetrics]>,
 }
 
 pub(super) enum Rows {
     Text {
         edges: Vec<RowEdge>,
         glyphs: GlyphPositions,
+        boxes: Vec<BoxEdges>,
     },
     Replacement,
     Grid([RowEdge; 2]),
@@ -177,7 +182,14 @@ impl SourceGeometry {
     }
 
     fn row_at_y(&self, y: Pixels) -> usize {
-        (((y - self.before) / self.row_height) as usize).min(self.row_count() - 1)
+        let y = y - self.before;
+        if self.expanded.is_empty() {
+            ((y / self.row_height) as usize).min(self.row_count() - 1)
+        } else {
+            self.expanded
+                .partition_point(|row| row.top <= y)
+                .saturating_sub(1)
+        }
     }
 
     fn row_indent(&self, row: usize) -> Pixels {
@@ -185,11 +197,17 @@ impl SourceGeometry {
     }
 
     fn row_bounds(&self, row: usize) -> Bounds<Pixels> {
+        let (top, height) = self
+            .expanded
+            .get(row)
+            .map_or((self.row_height * row, self.row_height), |row| {
+                (row.top, row.height)
+            });
         Bounds::new(
-            point(self.row_indent(row), self.before + self.row_height * row),
+            point(self.row_indent(row), self.before + top),
             size(
                 (self.edges()[row + 1].x - self.edges()[row].x).max(px(0.)),
-                self.row_height,
+                height,
             ),
         )
     }
@@ -203,7 +221,14 @@ impl SourceGeometry {
             right.x
         } else {
             match &self.rows {
-                Rows::Text { glyphs, .. } => glyphs.x_at(column, self.end().x),
+                Rows::Text { glyphs, boxes, .. } => {
+                    let index = boxes.partition_point(|item| item.display.end < column);
+                    match boxes.get(index) {
+                        Some(item) if item.display.start == column => item.x,
+                        Some(item) if item.display.end == column => item.x + item.width,
+                        _ => glyphs.x_at(column, self.end().x),
+                    }
+                }
                 Rows::Replacement | Rows::Grid(_) => px(0.),
             }
         };
@@ -231,6 +256,30 @@ impl SourceGeometry {
 
     fn hit(&self, source: &SourceLine<'_>, row: usize, x: Pixels, nearest: bool) -> Hit {
         let x = x - self.row_indent(row);
+        let absolute_x = x + self.edges()[row].x;
+        if let Rows::Text { boxes, .. } = &self.rows {
+            let index = boxes.partition_point(|item| item.x + item.width < absolute_x);
+            if let Some(item) = boxes.get(index)
+                && item.x <= absolute_x
+                && item.display.start >= self.edges()[row].column
+                && item.display.end <= self.edges()[row + 1].column
+            {
+                let end = absolute_x - item.x > item.width / 2.;
+                return Hit {
+                    offset: source.range.start
+                        + if end {
+                            item.source.end
+                        } else {
+                            item.source.start
+                        },
+                    affinity: if end && item.display.end == self.edges()[row + 1].column {
+                        Affinity::Upstream
+                    } else {
+                        Affinity::Downstream
+                    },
+                };
+            }
+        }
         let left = self.row_edge(source, row, false);
         let right = self.row_edge(source, row, true);
         if x <= px(0.) || self.edges()[row].column == self.edges()[row + 1].column {
@@ -240,7 +289,6 @@ impl SourceGeometry {
             return right;
         }
         let buffer = source.buffer;
-        let absolute_x = x + self.edges()[row].x;
         let offset = match &self.rows {
             Rows::Text { glyphs, .. } if absolute_x < self.end().x => {
                 self.source_offset(source, glyphs.column_at(absolute_x), true)
@@ -376,11 +424,20 @@ impl LayoutCache {
             .and_then(Option::as_ref)
             .map_or(offset, |block| {
                 let source = SourceLine::new(buffer, point.line);
-                block.geometry.visible_boundary(
-                    &source,
-                    block.geometry.display_column(&source, offset),
-                    forward,
-                )
+                block
+                    .geometry
+                    .map
+                    .snap_box(point.column, forward)
+                    .map_or_else(
+                        || {
+                            block.geometry.visible_boundary(
+                                &source,
+                                block.geometry.display_column(&source, offset),
+                                forward,
+                            )
+                        },
+                        |column| source.range.start + column,
+                    )
             })
     }
 

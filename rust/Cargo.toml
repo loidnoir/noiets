@@ -9,3 +9,7 @@ publish = false
 [workspace.dependencies]
 gpui = { git = "https://github.com/zed-industries/zed", rev = "f5644237bcfa1fae4e6f76734db22492127e78bd", default-features = false, features = ["font-kit"] }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "f5644237bcfa1fae4e6f76734db22492127e78bd", default-features = false, features = ["font-kit"] }
+ratex-layout = { version = "=0.1.16", default-features = false }
+ratex-parser = { version = "=0.1.16", default-features = false }
+ratex-svg = { version = "=0.1.16", features = ["standalone", "embed-fonts"] }
+ratex-types = "=0.1.16"

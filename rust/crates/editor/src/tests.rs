@@ -301,6 +301,7 @@ fn navigation_and_ime_use_each_blocks_row_height(cx: &mut TestAppContext) {
                 palette,
                 options: editor.preview_options,
                 tag_colours: None,
+                scale: 1.,
                 images: &editor.images,
             },
             cx.text_system(),

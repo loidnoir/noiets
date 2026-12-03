@@ -7,6 +7,7 @@ use crate::{
     elements::code_block::{self, CodeBand},
     elements::image::{self, ImageLine},
     elements::table::{self, Table},
+    elements::{self, generated::GeneratedLine},
     presentation::{self, Presentation},
     preview::PreviewOptions,
 };
@@ -20,6 +21,7 @@ pub(crate) struct Document {
     tables: BTreeMap<usize, Rc<Table>>,
     images: BTreeMap<String, Vec<usize>>,
     image_lines: BTreeMap<usize, ImageLine>,
+    generated: BTreeMap<usize, GeneratedLine>,
     #[cfg(test)]
     replacement_parses: (usize, usize),
 }
@@ -81,6 +83,7 @@ impl Document {
             tables: BTreeMap::new(),
             images: BTreeMap::new(),
             image_lines: BTreeMap::new(),
+            generated: BTreeMap::new(),
             #[cfg(test)]
             replacement_parses: (0, 0),
         }
@@ -153,6 +156,7 @@ impl Document {
         while first < self.line_count() {
             let end = self.block_runs[first].end;
             let old = aligned.get(first).copied().flatten();
+            self.update_generated(first..end, previous, aligned, &mut changed);
             if matches!(
                 self.scan.lines[first].kind,
                 LineKind::TableRow | LineKind::TableDelimiterRow
@@ -206,6 +210,57 @@ impl Document {
             first = end;
         }
         changed
+    }
+
+    fn update_generated(
+        &mut self,
+        run: Range<usize>,
+        previous: Option<&Self>,
+        aligned: &[Option<usize>],
+        changed: &mut Vec<usize>,
+    ) {
+        if let Some(previous) = previous
+            && let Some(old) = aligned[run.start]
+            && previous.block_runs[old].len() == run.len()
+            && previous.block_runs[old].start == old
+            && aligned[run.clone()]
+                .iter()
+                .copied()
+                .eq((old..old + run.len()).map(Some))
+            && previous.signature[old..old + run.len()] == self.signature[run.clone()]
+        {
+            self.generated.extend(
+                previous
+                    .generated
+                    .range(old..old + run.len())
+                    .map(|(&index, line)| (run.start + index - old, line.clone())),
+            );
+            return;
+        }
+        self.generated.extend(
+            elements::generated_lines(&self.text, &self.scan.lines[run.clone()])
+                .into_iter()
+                .map(|(index, line)| (run.start + index, line)),
+        );
+        if let Some(previous) = previous {
+            changed.extend(run.filter(|&index| {
+                let old = aligned[index].and_then(|line| previous.generated.get(&line));
+                self.generated.get(&index) != old
+            }));
+        }
+    }
+
+    pub fn generated_fallback(&self, index: usize) -> bool {
+        matches!(self.generated(index), Some(GeneratedLine::Display { .. }))
+            || elements::raw_generated_fallback(&self.text, &self.scan.lines[index])
+    }
+
+    pub fn generated(&self, index: usize) -> Option<&GeneratedLine> {
+        self.generated.get(&index)
+    }
+
+    pub fn generated_lines(&self) -> impl Iterator<Item = (usize, &GeneratedLine)> {
+        self.generated.iter().map(|(&index, line)| (index, line))
     }
 
     fn remove_image_line(&mut self, reference: &str, index: usize) {
@@ -284,12 +339,23 @@ impl Document {
         &self.preview_lines[start..end]
     }
 
+    #[cfg(test)]
     pub fn presentation(&self, index: usize, raw: bool) -> Presentation {
+        self.presentation_with_boxes(index, raw, Vec::new())
+    }
+
+    pub fn presentation_with_boxes(
+        &self,
+        index: usize,
+        raw: bool,
+        boxes: Vec<crate::shaped::InlineBox>,
+    ) -> Presentation {
         presentation::build(
             &self.text,
             &self.scan.lines[index],
             raw || self.image(index).is_some(),
             self.code_band(index),
+            boxes,
         )
     }
 }

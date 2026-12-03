@@ -162,13 +162,25 @@ An image followed by text stays as source: ![logo](../App/Resources/Logo.png) li
 
 ## Math
 
-Inline math: $e^{i\pi} + 1 = 0$ and $\frac{a}{b}$. Money is not math: $5 or $1,299.99.
+Inline math: $e^{i\pi} + 1 = 0$ and $\frac{a+b}{c-d}$. Money is not math: $5 or $1,299.99.
 
-Inline display math: $$\int_0^1 x^2 \, dx$$
+Single-line display math:
+$$\int_0^1 x^2 \, dx$$
 
 $$
 \sum_{i=1}^{n} i = \frac{n(n+1)}{2}
 $$
+
+A matrix $\begin{pmatrix}a&b\\c&d\end{pmatrix}$ stays together when wrapped.
+
+$$
+\begin{aligned}
+f(x) &= x^2 + 2x + 1 \\
+     &= (x+1)^2
+\end{aligned}
+$$
+
+Invalid LaTeX stays readable as source: $\frac{1}{}\unknownCommand$.
 
 ## Mermaid
 

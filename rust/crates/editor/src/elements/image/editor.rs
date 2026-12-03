@@ -5,10 +5,15 @@ use std::{
 
 use gpui::{Context, ImageCacheItem, ImageId, Pixels, Resource, Window};
 
-use super::{ImageResolver, ImageSource, Images, Reference};
-use crate::{Editor, EditorEvent, layout::LayoutCache};
+use super::{ImageResolver, ImageSource, Images, Reference, cache::CacheKey};
+use crate::{
+    Editor, EditorEvent,
+    elements::{self, generated::GeneratedKey},
+    layout::LayoutCache,
+};
 
 const LOAD_LIMIT: usize = 2;
+const GENERATE_LIMIT: usize = 2;
 
 struct Demand<'a> {
     onscreen: HashSet<&'a str>,
@@ -47,7 +52,7 @@ impl<'a> Demand<'a> {
 }
 
 struct WantedResources {
-    wanted: HashMap<Resource, bool>,
+    wanted: HashMap<CacheKey, bool>,
     order: Vec<Resource>,
 }
 
@@ -74,7 +79,7 @@ impl Images {
             if let Some(key) = self.references.get(reference).and_then(Reference::resource) {
                 let visible = demand.onscreen.contains(reference);
                 wanted
-                    .entry(key.clone())
+                    .entry(CacheKey::File(key.clone()))
                     .and_modify(|was| *was |= visible)
                     .or_insert_with(|| {
                         order.push(key.clone());
@@ -141,22 +146,58 @@ impl Editor {
         if self.dragging {
             return;
         }
-        let (Some(viewport), Some(resolver)) = (self.viewport(), self.images.resolver.clone())
-        else {
+        let Some(viewport) = self.viewport() else {
             return;
         };
         let demand = Demand::new(&self.layout, self.scroll, viewport.size.height);
         self.images.retain_references(&self.layout, &demand);
-        let resources = self.images.wanted_resources(&demand);
-        let referenced = self
+        let mut resources = self.images.wanted_resources(&demand);
+        let mut referenced: HashSet<_> = self
             .images
             .references
             .values()
             .filter_map(Reference::resource)
-            .cloned()
+            .map(|key| CacheKey::File(key.clone()))
             .collect();
+        let visible = self.scroll..self.scroll + viewport.size.height;
+        let margin = viewport.size.height * 2.;
+        let near = self
+            .layout
+            .intersecting_blocks(visible.start - margin..visible.end + margin);
+        let visible = self.layout.intersecting_blocks(visible);
+        let active = self.layout.active_lines();
+        let mut onscreen = Vec::new();
+        let mut nearby = Vec::new();
+        for (index, key) in self
+            .layout
+            .generated_keys(&self.theme, self.palette(), self.scale)
+        {
+            let cache_key = CacheKey::Generated(key.clone());
+            referenced.insert(cache_key.clone());
+            if !near.contains(&index) || active.contains(&index) {
+                continue;
+            }
+            let visible = visible.contains(&index);
+            resources
+                .wanted
+                .entry(cache_key)
+                .and_modify(|was| *was |= visible)
+                .or_insert(visible);
+            if visible {
+                onscreen.push(key);
+            } else {
+                nearby.push(key);
+            }
+        }
         self.images.cache.prune(&referenced, &resources.wanted);
-        let changes = self.images.cache.complete(&resources.wanted);
+        let mut changes = self.images.cache.complete(&resources.wanted);
+        for (key, image) in self.images.completed.drain(..) {
+            if referenced.contains(&CacheKey::Generated(key.clone())) {
+                self.images
+                    .cache
+                    .complete_generated(key, image, &resources.wanted, &mut changes);
+            }
+        }
         self.images
             .cache
             .start_pending(resources.order, LOAD_LIMIT, |key| {
@@ -164,30 +205,67 @@ impl Editor {
                 item.use_image(window);
                 item
             });
-        let resolve = self.images.references_to_resolve(demand);
+        let resolve = self
+            .images
+            .resolver
+            .clone()
+            .map(|resolver| (resolver, self.images.references_to_resolve(demand)));
         self.pending_images
             .extend(
                 self.images
                     .references
                     .iter()
                     .filter_map(|(reference, state)| {
-                        if changes.contains(state.resource()?) {
+                        if changes.contains(&CacheKey::File(state.resource()?.clone())) {
                             Some(reference.clone())
                         } else {
                             None
                         }
                     }),
             );
+        self.pending_generated
+            .extend(changes.into_iter().filter_map(|key| match key {
+                CacheKey::Generated(key) => Some(key),
+                CacheKey::File(_) => None,
+            }));
         self.images.release(Some(window), cx);
-        for reference in resolve {
-            self.resolve_image(reference, resolver.clone(), cx);
+        if let Some((resolver, resolve)) = resolve {
+            for reference in resolve {
+                self.resolve_image(reference, resolver.clone(), cx);
+            }
         }
-        if !self.pending_images.is_empty() {
+        for key in onscreen.into_iter().chain(nearby) {
+            if self.images.jobs.len() >= GENERATE_LIMIT {
+                break;
+            }
+            if !self.images.jobs.contains_key(&key) && !self.images.cache.contains(&key) {
+                self.generate_image(key, cx);
+            }
+        }
+        if !self.pending_images.is_empty() || !self.pending_generated.is_empty() {
             self.sync_layout(cx.text_system());
             if self.core.marked_range().is_some() {
                 window.notify_text_selection_changed(&self.focus);
             }
         }
+    }
+
+    fn generate_image(&mut self, key: GeneratedKey, cx: &mut Context<Self>) {
+        let svg = cx.svg_renderer();
+        let work = key.clone();
+        let render = cx
+            .background_executor()
+            .spawn(async move { elements::render_generated(&work, &svg) });
+        let lookup = key.clone();
+        let task = cx.spawn(async move |editor, cx| {
+            let result = render.await;
+            let _ = editor.update(cx, |editor, cx| {
+                editor.images.jobs.remove(&lookup);
+                editor.images.completed.push((lookup, result));
+                cx.notify();
+            });
+        });
+        self.images.jobs.insert(key, task);
     }
 
     fn resolve_image(
@@ -253,13 +331,18 @@ impl Editor {
         let Some(key) = self.images.cache.paint_failed(id) else {
             return;
         };
-        self.pending_images.extend(
-            self.images
-                .references
-                .iter()
-                .filter(|(_, state)| state.resource() == Some(&key))
-                .map(|(reference, _)| reference.clone()),
-        );
+        match key {
+            CacheKey::File(key) => self.pending_images.extend(
+                self.images
+                    .references
+                    .iter()
+                    .filter(|(_, state)| state.resource() == Some(&key))
+                    .map(|(reference, _)| reference.clone()),
+            ),
+            CacheKey::Generated(key) => {
+                self.pending_generated.insert(key);
+            }
+        }
         cx.notify();
     }
 }

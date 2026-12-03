@@ -78,6 +78,10 @@ impl Editor {
                 caret.top() < self.scroll + viewport.size.height && caret.bottom() > self.scroll
             });
         self.bounds = Some(bounds);
+        if self.scale != window.scale_factor() {
+            self.scale = window.scale_factor();
+            self.layout.invalidate_generated();
+        }
         self.sync_layout(cx.text_system());
         if follow_caret {
             self.reveal_caret();
@@ -96,7 +100,7 @@ impl Editor {
                 self.goal_x = None;
             }
             let anchor = if !self.dragging
-                && !self.pending_images.is_empty()
+                && (!self.pending_images.is_empty() || !self.pending_generated.is_empty())
                 && self
                     .layout
                     .can_anchor_images(&self.core, self.preview_options, width)
@@ -108,12 +112,20 @@ impl Editor {
             } else {
                 None
             };
+            let palette = self.palette();
             if !self.dragging {
+                if !self.pending_generated.is_empty() {
+                    self.layout.generated_loaded(
+                        &std::mem::take(&mut self.pending_generated),
+                        &self.theme,
+                        palette,
+                        self.scale,
+                    );
+                }
                 for reference in self.pending_images.drain(..) {
                     self.layout.image_loaded(&reference);
                 }
             }
-            let palette = self.palette();
             let updated = self.layout.sync(
                 &mut self.core,
                 width,
@@ -123,6 +135,7 @@ impl Editor {
                     options: self.preview_options,
                     tag_colours: self.tag_colour_provider.as_ref(),
                     images: &self.images,
+                    scale: self.scale,
                 },
                 text_system,
             );

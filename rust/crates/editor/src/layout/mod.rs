@@ -9,6 +9,7 @@ use gpui::{Bounds, Corners, Hsla, Pixels, Point, TextSystem, WindowTextSystem, p
 use crate::{
     CodeBlockAppearance, EditorPalette, EditorTheme, TagColourProvider,
     document::Document,
+    elements::generated::GeneratedKey,
     elements::image::Images,
     elements::table::GridRow,
     elements::{self, DecorationGeometry, task::DoneGlyph},
@@ -57,6 +58,7 @@ pub(crate) struct LayoutStyle<'a> {
     pub options: PreviewOptions,
     pub tag_colours: Option<&'a TagColourProvider>,
     pub images: &'a Images,
+    pub scale: f32,
 }
 
 impl LayoutCache {
@@ -132,7 +134,7 @@ impl LayoutCache {
         } else {
             (0..0, Vec::new())
         };
-        let (structure_changed, table_changes) = structure_changed;
+        let (structure_changed, replacement_changes) = structure_changed;
         self.active_request = Some(request);
         let active = if self.freeze_active || !active_changed {
             self.active.clone()
@@ -193,7 +195,7 @@ impl LayoutCache {
                 }
             }
             self.dirty.extend(
-                table_changes
+                replacement_changes
                     .into_iter()
                     .filter(|index| !active.contains(index)),
             );
@@ -245,10 +247,29 @@ impl LayoutCache {
             let block = if let Some(replacement) = replacement {
                 TextBlock::replace(replacement, &source, theme)
             } else {
+                let mut boxes = if raw {
+                    Vec::new()
+                } else {
+                    self.document
+                        .generated(index)
+                        .map_or_else(Vec::new, |line| elements::generated_inline(line, style))
+                };
+                boxes.retain(|item| {
+                    [item.source.start, item.source.end]
+                        .into_iter()
+                        .all(|column| {
+                            let offset = source.range.start + column;
+                            buffer.clip(offset) == offset
+                        })
+                });
                 TextBlock::shape(
                     source,
                     width,
-                    self.document.presentation(index, raw),
+                    self.document.presentation_with_boxes(
+                        index,
+                        raw || self.document.generated_fallback(index),
+                        boxes,
+                    ),
                     raw,
                     &shaper,
                     style.tag_colours,
@@ -316,6 +337,44 @@ impl LayoutCache {
         for reference in self.document.image_references() {
             self.dirty.extend(self.document.image_lines(reference));
         }
+    }
+
+    pub fn invalidate_generated(&mut self) {
+        self.dirty
+            .extend(self.document.generated_lines().map(|(index, _)| index));
+    }
+
+    pub fn generated_keys(
+        &self,
+        theme: &EditorTheme,
+        palette: EditorPalette,
+        scale: f32,
+    ) -> impl Iterator<Item = (usize, GeneratedKey)> {
+        self.document
+            .generated_lines()
+            .flat_map(move |(index, line)| {
+                line.recipes().map(move |recipe| {
+                    (
+                        index,
+                        elements::generated_key(recipe, theme, palette, scale),
+                    )
+                })
+            })
+    }
+
+    pub fn generated_loaded(
+        &mut self,
+        keys: &std::collections::HashSet<GeneratedKey>,
+        theme: &EditorTheme,
+        palette: EditorPalette,
+        scale: f32,
+    ) {
+        let indices: Vec<_> = self
+            .generated_keys(theme, palette, scale)
+            .filter(|(index, key)| !self.active.contains(index) && keys.contains(key))
+            .map(|(index, _)| index)
+            .collect();
+        self.dirty.extend(indices);
     }
 
     pub fn image_loaded(&mut self, reference: &str) {

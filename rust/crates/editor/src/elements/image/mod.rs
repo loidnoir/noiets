@@ -3,6 +3,7 @@ mod editor;
 mod row;
 
 use self::cache::DecodedCache;
+use super::generated::{GeneratedImage, GeneratedKey};
 use crate::elements::table::whitespace;
 use gpui::{App, RenderImage, Resource, Task, Window};
 use markdown::{TokenKind, inline_tokens};
@@ -112,6 +113,8 @@ pub(crate) struct Images {
     references: HashMap<String, Reference>,
     cache: DecodedCache,
     open: Option<String>,
+    jobs: HashMap<GeneratedKey, Task<()>>,
+    completed: Vec<(GeneratedKey, Option<GeneratedImage>)>,
 }
 
 pub(super) enum Reference {
@@ -141,6 +144,10 @@ impl Images {
             .ready(self.references.get(reference)?.resource()?)
     }
 
+    pub fn generated(&self, key: &GeneratedKey) -> Option<&GeneratedImage> {
+        self.cache.generated(key)
+    }
+
     pub fn source(&self, reference: &str) -> Option<&ImageSource> {
         match self.references.get(reference)? {
             Reference::Resolved { source, .. } => Some(source),
@@ -151,6 +158,12 @@ impl Images {
     pub fn clear(&mut self) {
         self.references.clear();
         self.open = None;
+        self.cache.clear_files();
+    }
+
+    pub fn clear_all(&mut self) {
+        self.clear();
+        self.jobs.clear();
         self.cache.clear();
     }
 

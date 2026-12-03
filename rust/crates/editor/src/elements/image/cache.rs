@@ -5,11 +5,19 @@ use std::{
 
 use gpui::{App, ImageCacheItem, ImageId, RenderImage, Resource, Window};
 
+use crate::elements::generated::{GeneratedImage, GeneratedKey};
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(super) enum CacheKey {
+    File(Resource),
+    Generated(GeneratedKey),
+}
+
 const DECODED_BUDGET: usize = 64 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct DecodedCache {
-    entries: HashMap<Resource, Decode>,
+    entries: HashMap<CacheKey, Decode>,
     retired: Vec<Arc<RenderImage>>,
     clock: u64,
     #[cfg(test)]
@@ -21,8 +29,10 @@ enum Decode {
     Failed {
         visible: bool,
     },
+    Rejected,
     Ready {
         image: Arc<RenderImage>,
+        generated: Option<GeneratedImage>,
         bytes: usize,
         used: u64,
     },
@@ -30,25 +40,51 @@ enum Decode {
 
 impl DecodedCache {
     pub(super) fn ready(&self, resource: &Resource) -> Option<&Arc<RenderImage>> {
-        match self.entries.get(resource)? {
+        match self.entries.get(&CacheKey::File(resource.clone()))? {
             Decode::Ready { image, .. } => Some(image),
             _ => None,
         }
     }
 
     pub(super) fn failed(&self, resource: &Resource) -> bool {
-        matches!(self.entries.get(resource), Some(Decode::Failed { .. }))
+        matches!(
+            self.entries.get(&CacheKey::File(resource.clone())),
+            Some(Decode::Failed { .. })
+        )
+    }
+
+    pub(super) fn generated(&self, key: &GeneratedKey) -> Option<&GeneratedImage> {
+        match self.entries.get(&CacheKey::Generated(key.clone()))? {
+            Decode::Ready { generated, .. } => generated.as_ref(),
+            _ => None,
+        }
+    }
+
+    pub(super) fn contains(&self, key: &GeneratedKey) -> bool {
+        self.entries.contains_key(&CacheKey::Generated(key.clone()))
     }
 
     pub(super) fn clear(&mut self) {
         self.retired
-            .extend(self.entries.drain().filter_map(|(_, entry)| match entry {
+            .extend(self.entries.drain().filter_map(|(_, value)| match value {
                 Decode::Ready { image, .. } => Some(image),
                 _ => None,
             }));
     }
 
-    fn retire(&mut self, resource: &Resource) {
+    pub(super) fn clear_files(&mut self) {
+        let keys: Vec<_> = self
+            .entries
+            .keys()
+            .filter(|key| matches!(key, CacheKey::File(_)))
+            .cloned()
+            .collect();
+        for key in keys {
+            self.retire(&key);
+        }
+    }
+
+    fn retire(&mut self, resource: &CacheKey) {
         if let Some(Decode::Ready { image, .. }) = self.entries.remove(resource) {
             self.retired.push(image);
         }
@@ -63,8 +99,8 @@ impl DecodedCache {
 
     pub(super) fn prune(
         &mut self,
-        referenced: &HashSet<Resource>,
-        wanted: &HashMap<Resource, bool>,
+        referenced: &HashSet<CacheKey>,
+        wanted: &HashMap<CacheKey, bool>,
     ) {
         self.clock = self.clock.wrapping_add(1);
         let stale: Vec<_> = self
@@ -90,7 +126,7 @@ impl DecodedCache {
         }
     }
 
-    pub(super) fn complete(&mut self, wanted: &HashMap<Resource, bool>) -> HashSet<Resource> {
+    pub(super) fn complete(&mut self, wanted: &HashMap<CacheKey, bool>) -> HashSet<CacheKey> {
         let mut changes = HashSet::new();
         let complete: Vec<_> = self
             .entries
@@ -103,7 +139,7 @@ impl DecodedCache {
         for (key, result) in complete {
             let visible = wanted.get(&key) == Some(&true);
             match result {
-                Ok(image) => self.admit(key, image, visible, wanted, &mut changes),
+                Ok(image) => self.admit(key, (image, None), visible, wanted, &mut changes),
                 Err(_) => {
                     self.entries.insert(key, Decode::Failed { visible });
                 }
@@ -128,20 +164,47 @@ impl DecodedCache {
             if available == 0 {
                 break;
             }
-            self.entries.entry(key).or_insert_with_key(|key| {
-                available -= 1;
-                Decode::Loading(start(key))
-            });
+            self.entries
+                .entry(CacheKey::File(key.clone()))
+                .or_insert_with(|| {
+                    available -= 1;
+                    Decode::Loading(start(&key))
+                });
         }
     }
 
-    pub(super) fn paint_failed(&mut self, id: ImageId) -> Option<Resource> {
+    pub(super) fn complete_generated(
+        &mut self,
+        key: GeneratedKey,
+        result: Option<GeneratedImage>,
+        wanted: &HashMap<CacheKey, bool>,
+        changes: &mut HashSet<CacheKey>,
+    ) {
+        let key = CacheKey::Generated(key);
+        if let Some(result) = result {
+            let visible = wanted.get(&key) == Some(&true);
+            self.admit(
+                key,
+                (result.image.clone(), Some(result)),
+                visible,
+                wanted,
+                changes,
+            );
+        } else {
+            self.entries.insert(key, Decode::Rejected);
+        }
+    }
+
+    pub(super) fn paint_failed(&mut self, id: ImageId) -> Option<CacheKey> {
         let key = self.entries.iter().find_map(|(key, entry)| {
             matches!(entry, Decode::Ready { image, .. } if image.id == id).then(|| key.clone())
         })?;
         self.retire(&key);
-        self.entries
-            .insert(key.clone(), Decode::Failed { visible: true });
+        let failed = match key {
+            CacheKey::File(_) => Decode::Failed { visible: true },
+            CacheKey::Generated(_) => Decode::Rejected,
+        };
+        self.entries.insert(key.clone(), failed);
         Some(key)
     }
 
@@ -155,13 +218,13 @@ impl DecodedCache {
         self.entries.is_empty()
     }
 
-    pub(super) fn admit(
+    fn admit(
         &mut self,
-        resource: Resource,
-        image: Arc<RenderImage>,
+        resource: CacheKey,
+        (image, generated): (Arc<RenderImage>, Option<GeneratedImage>),
         visible: bool,
-        wanted: &HashMap<Resource, bool>,
-        changes: &mut HashSet<Resource>,
+        wanted: &HashMap<CacheKey, bool>,
+        changes: &mut HashSet<CacheKey>,
     ) {
         let bytes: usize = (0..image.frame_count())
             .filter_map(|index| image.as_bytes(index).map(<[u8]>::len))
@@ -200,6 +263,7 @@ impl DecodedCache {
                     resource.clone(),
                     Decode::Ready {
                         image,
+                        generated,
                         bytes,
                         used: self.clock,
                     },

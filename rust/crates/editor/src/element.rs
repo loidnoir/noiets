@@ -152,7 +152,7 @@ impl Editor {
             origin,
             window,
         );
-        let failed_images = self.paint_replacements(
+        let mut failed_images = self.paint_replacements(
             visible.clone(),
             self.replacement_viewport(viewport),
             origin,
@@ -188,6 +188,7 @@ impl Editor {
                     }
                 }
                 block.paint(block_origin, false, window, cx);
+                block.paint_boxes(block_origin, window, &mut failed_images);
                 if let Some(marked) = &marked {
                     for fragment in self.layout.fragments(buffer, index, marked.clone(), false) {
                         if block.has_underline {
@@ -267,7 +268,7 @@ impl Editor {
                 let block_origin = origin + point(px(0.), self.layout.top(index));
                 match &self.layout.block(index).replacement {
                     Some(Replacement::Grid(grid)) => grid.paint(block_origin, window, cx),
-                    Some(Replacement::Image(image)) => {
+                    Some(Replacement::Image(image) | Replacement::GeneratedImage(image)) => {
                         failed_images.extend(image.paint(block_origin, window))
                     }
                     None | Some(Replacement::TableDelimiter | Replacement::FencePadding { .. }) => {

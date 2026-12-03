@@ -11,6 +11,7 @@ use crate::{
         syntax::{self, CodeKind},
     },
     preview::Preview,
+    shaped::InlineBox,
 };
 
 pub(crate) fn build(
@@ -18,17 +19,23 @@ pub(crate) fn build(
     line: &Line,
     raw: bool,
     code_band: Option<CodeBand>,
+    boxes: Vec<InlineBox>,
 ) -> Presentation {
     let start = line.content_range.start;
     let len = line.content_range.len();
     let base = elements::line_style(&line.kind);
     let source = &text[line.content_range.clone()];
     let tokens = line_tokens(text, line);
-    let preview = if raw {
+    let mut preview = if raw {
         Preview::default()
     } else {
         Preview::new(source, start, &line.kind, &tokens)
     };
+    if !boxes.is_empty() {
+        preview
+            .map
+            .replacing(boxes.iter().map(|item| item.source.clone()));
+    }
     let mut runs = Runs(BTreeMap::from([(0, base)]));
     for token in tokens {
         let range = token.range.start - start..token.range.end - start;
@@ -57,6 +64,7 @@ pub(crate) fn build(
         preview,
         code_band,
         column_stop: None,
+        boxes,
     }
 }
 
@@ -132,6 +140,7 @@ pub(crate) struct Presentation {
     pub preview: Preview,
     pub code_band: Option<CodeBand>,
     pub column_stop: Option<ColumnStop>,
+    pub boxes: Vec<InlineBox>,
 }
 
 #[derive(Clone, Copy)]

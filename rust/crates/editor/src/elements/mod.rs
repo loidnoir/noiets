@@ -3,6 +3,7 @@ pub(crate) mod chip;
 pub(crate) mod code_block;
 mod emphasis;
 mod frontmatter;
+pub(crate) mod generated;
 pub(crate) mod heading;
 pub(crate) mod highlight;
 pub(crate) mod image;
@@ -10,6 +11,107 @@ pub(crate) mod inline_code;
 mod link;
 pub(crate) mod list;
 pub(crate) mod math;
+
+use generated::{GeneratedImage, GeneratedKey, GeneratedLine, GeneratedSource};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Generator {
+    Math(math::MathStyle),
+}
+
+pub(crate) fn generated_lines(text: &str, lines: &[markdown::Line]) -> Vec<(usize, GeneratedLine)> {
+    if let [line] = lines {
+        return math::inline_or_single(text, line)
+            .into_iter()
+            .map(|line| (0, line))
+            .collect();
+    }
+    if let Some(recipe) = math::display_block(text, lines) {
+        return (0..lines.len())
+            .map(|index| {
+                (
+                    index,
+                    GeneratedLine::Display {
+                        recipe: recipe.clone(),
+                        draws: index == 1,
+                    },
+                )
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
+pub(crate) fn raw_generated_fallback(text: &str, line: &markdown::Line) -> bool {
+    math::raw_fallback(text, line)
+}
+
+pub(crate) fn ink_colour(
+    ink: crate::presentation::Ink,
+    palette: &crate::EditorPalette,
+) -> gpui::Hsla {
+    use crate::presentation::Ink;
+    match ink {
+        Ink::Text => palette.editor_text,
+        Ink::Muted => palette.muted,
+        Ink::Accent => palette.primary,
+        Ink::Math => math::colour(palette),
+        Ink::Syntax(kind) => syntax::colour(kind, palette),
+    }
+}
+
+pub(crate) fn generated_key(
+    source: &GeneratedSource,
+    theme: &crate::EditorTheme,
+    palette: crate::EditorPalette,
+    scale: f32,
+) -> GeneratedKey {
+    match source.producer {
+        Generator::Math(style) => math::key(source, style, theme, palette, scale),
+    }
+}
+
+pub(crate) fn render_generated(
+    key: &GeneratedKey,
+    svg: &gpui::SvgRenderer,
+) -> Option<GeneratedImage> {
+    match key.producer {
+        Generator::Math(_) => math::render::render(key, svg).ok(),
+    }
+}
+
+pub(crate) fn generated_display(
+    line: &GeneratedLine,
+    style: &crate::layout::LayoutStyle<'_>,
+) -> Option<crate::layout::Replacement> {
+    let GeneratedLine::Display { recipe, draws } = line else {
+        return None;
+    };
+    let key = generated_key(recipe, style.theme, style.palette, style.scale);
+    let image = style.images.generated(&key)?;
+    match key.producer {
+        Generator::Math(_) => Some(math::display(*draws, image, style.theme.math)),
+    }
+}
+
+pub(crate) fn generated_inline(
+    line: &GeneratedLine,
+    style: &crate::layout::LayoutStyle<'_>,
+) -> Vec<crate::shaped::InlineBox> {
+    let GeneratedLine::Inline(spans) = line else {
+        return Vec::new();
+    };
+    spans
+        .iter()
+        .filter_map(|span| {
+            let key = generated_key(&span.recipe, style.theme, style.palette, style.scale);
+            let image = style.images.generated(&key)?;
+            match key.producer {
+                Generator::Math(_) => Some(math::inline(span, image, style.theme.math)),
+            }
+        })
+        .collect()
+}
 pub(crate) mod paragraph;
 pub(crate) mod strikethrough;
 pub(crate) mod syntax;

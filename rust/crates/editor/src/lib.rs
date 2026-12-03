@@ -14,7 +14,7 @@ mod shaped;
 mod theme;
 mod viewport;
 
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use editor_core::{EditorCore, Selection};
 use gpui::{
@@ -29,6 +29,7 @@ pub use elements::{
     code_block::CodeBlockAppearance,
     heading::HeadingAppearance,
     list::ListAppearance,
+    math::MathAppearance,
     paragraph::ParagraphAppearance,
     strikethrough::StrikethroughAppearance,
     table::TableAppearance,
@@ -60,6 +61,8 @@ pub struct Editor {
     pending_link: Option<(usize, preview::Link)>,
     images: elements::image::Images,
     pending_images: Vec<String>,
+    pending_generated: HashSet<elements::generated::GeneratedKey>,
+    scale: f32,
     appearance: WindowAppearance,
     line_height: Pixels,
     focus: FocusHandle,
@@ -78,7 +81,7 @@ impl Editor {
     pub fn new(text: &str, theme: EditorTheme, cx: &mut Context<Self>) -> Self {
         let line_height = theme.body_line_height(cx.text_system());
         cx.on_release(|editor, cx| {
-            editor.images.clear();
+            editor.images.clear_all();
             editor.images.release(None, cx);
         })
         .detach();
@@ -90,6 +93,8 @@ impl Editor {
             pending_link: None,
             images: Default::default(),
             pending_images: Vec::new(),
+            pending_generated: HashSet::new(),
+            scale: 1.,
             appearance: cx.window_appearance(),
             line_height,
             focus: cx.focus_handle(),
