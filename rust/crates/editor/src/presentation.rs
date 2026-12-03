@@ -1,10 +1,10 @@
 use std::{collections::BTreeMap, ops::Range};
 
-use gpui::Pixels;
+use gpui::{Pixels, px};
 use markdown::{Line, line_tokens};
 
 use crate::{
-    TagChipAppearance,
+    EditorTheme,
     elements::{
         self,
         code_block::CodeBand,
@@ -20,6 +20,7 @@ pub(crate) fn build(
     raw: bool,
     code_band: Option<CodeBand>,
     boxes: Vec<InlineBox>,
+    theme: Option<&EditorTheme>,
 ) -> Presentation {
     let start = line.content_range.start;
     let len = line.content_range.len();
@@ -44,7 +45,7 @@ pub(crate) fn build(
     }
     elements::line_overrides(&line.kind, start, len, &mut runs);
     for chip in &preview.chips {
-        chip.kind.style_text(&mut runs, &chip.range);
+        chip.kind.style_text(&mut runs, &chip.range, theme);
     }
     let mut end = 0;
     let runs = runs
@@ -87,6 +88,24 @@ pub(crate) enum Ink {
     Syntax(CodeKind),
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RunPlacement {
+    #[default]
+    Baseline,
+    CapCentered {
+        size_delta: Pixels,
+    },
+}
+
+impl RunPlacement {
+    pub fn size(self, base: Pixels) -> Pixels {
+        match self {
+            Self::Baseline => base,
+            Self::CapCentered { size_delta } => (base + size_delta).clamp(px(1.), base),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Style {
     pub face: Face,
@@ -96,7 +115,7 @@ pub(crate) struct Style {
     pub strike: bool,
     pub underline: bool,
     pub highlight: bool,
-    pub tag_badge: bool,
+    pub placement: RunPlacement,
 }
 
 impl Style {
@@ -109,15 +128,7 @@ impl Style {
             strike: false,
             underline: false,
             highlight: false,
-            tag_badge: false,
-        }
-    }
-
-    pub fn text_size(self, base: Pixels, tag_chip: TagChipAppearance) -> Pixels {
-        if self.tag_badge {
-            tag_chip.text_size(base)
-        } else {
-            base
+            placement: RunPlacement::Baseline,
         }
     }
 

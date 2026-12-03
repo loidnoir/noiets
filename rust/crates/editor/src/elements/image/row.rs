@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use gpui::{Bounds, ImageId, Pixels, Point, RenderImage, Size, Window, point, px, size};
+use gpui::{Bounds, ImageId, Pixels, Point, RenderImage, Size, Window, fill, point, px, size};
+
+use crate::EditorPalette;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImageAppearance {
@@ -16,6 +18,58 @@ impl Default for ImageAppearance {
             max_height: px(420.),
             vertical_margin: px(8.),
         }
+    }
+}
+
+pub(crate) struct CanvasRow {
+    bounds: Bounds<Pixels>,
+    height: Pixels,
+    image: ImageRow,
+    corner_radius: Pixels,
+    border_opacity: f32,
+}
+
+impl CanvasRow {
+    pub fn new(
+        bounds: Bounds<Pixels>,
+        height: Pixels,
+        image_bounds: Bounds<Pixels>,
+        image: Arc<RenderImage>,
+        corner_radius: Pixels,
+        border_opacity: f32,
+    ) -> Self {
+        Self {
+            bounds,
+            height,
+            image: ImageRow {
+                bounds: image_bounds,
+                image,
+            },
+            corner_radius,
+            border_opacity,
+        }
+    }
+
+    pub fn height(&self) -> Pixels {
+        self.height
+    }
+
+    pub fn paint(
+        &self,
+        origin: Point<Pixels>,
+        palette: EditorPalette,
+        window: &mut Window,
+    ) -> Option<ImageId> {
+        let mut bounds = self.bounds;
+        bounds.origin += origin;
+        let mut quad = fill(bounds, palette.editor_background);
+        quad.corner_radii = self.corner_radius.into();
+        quad.border_widths = px(1.).into();
+        quad.border_color = palette.muted.opacity(self.border_opacity);
+        window.paint_quad(quad);
+        (!self.image.bounds.is_empty())
+            .then(|| self.image.paint(origin, window))
+            .flatten()
     }
 }
 

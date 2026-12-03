@@ -34,7 +34,9 @@ pub(crate) fn render(key: &GeneratedKey, svg: &SvgRenderer) -> Result<GeneratedI
 }
 
 fn typeset(key: &GeneratedKey, rasterizer: &SvgRenderer) -> Result<GeneratedImage, RenderError> {
-    let Generator::Math(style) = key.producer;
+    let Generator::Math(style) = key.producer else {
+        return Err(RenderError::Invalid);
+    };
     let font_size = f32::from_bits(key.font) as f64;
     let scale = f32::from_bits(key.scale);
     let [r, g, b, a] = key.color.map(f32::from_bits);

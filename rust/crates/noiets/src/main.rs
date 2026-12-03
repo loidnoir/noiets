@@ -61,8 +61,10 @@ fn main() -> ExitCode {
         (SAMPLE.to_owned(), "Noiets".to_owned())
     };
 
-    gpui_platform::application().run(move |cx: &mut App| {
-        editor::init(cx);
+    let platform = gpui_platform::current_platform(false);
+    let text_system = platform.text_system();
+    gpui::Application::with_platform(platform).run(move |cx: &mut App| {
+        editor::init_with_text_system(cx, text_system);
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.set_menus([Menu::new("Noiets").items([MenuItem::action("Quit Noiets", Quit)])]);

@@ -12,10 +12,15 @@ ratex-layout.workspace = true
 ratex-parser.workspace = true
 ratex-svg.workspace = true
 ratex-types.workspace = true
+merman.workspace = true
+resvg.workspace = true
+usvg.workspace = true
+image.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
-gpui_platform.workspace = true
+gpui_platform = { workspace = true, features = ["test-support"] }
 
 [[test]]
 name = "geometry"

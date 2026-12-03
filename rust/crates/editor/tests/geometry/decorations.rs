@@ -196,6 +196,46 @@ pub(super) fn wrapped_code_rows_keep_the_band_indent(cx: &mut TestAppContext) {
     });
 }
 
+pub(super) fn task_marker_falls_back_inside_the_gutter(cx: &mut TestAppContext) {
+    let source = "body\n- [x] task\n1. [x] ordered";
+    let (view, cx) = open(cx, source, 480., 240.);
+    let check = |line: &str, cx: &mut gpui::VisualTestContext| {
+        view.update_in(cx, |editor, window, cx| {
+            let at = source.find(line).unwrap();
+            let row = editor
+                .bounds_for_range(at..at, window.bounds(), window, cx)
+                .unwrap();
+            let scale = window.scale_factor();
+            let disc = window
+                .painted_quads()
+                .into_iter()
+                .find(|quad| {
+                    quad.background == editor.palette().muted.into()
+                        && quad.corner_radii.top_left.0 > 0.
+                        && px(quad.bounds.center().y.0 / scale) >= row.top()
+                        && px(quad.bounds.center().y.0 / scale) < row.bottom()
+                })
+                .unwrap();
+            let body = editor
+                .bounds_for_range(0..0, window.bounds(), window, cx)
+                .unwrap();
+            assert!(px(disc.bounds.left().0 / scale) >= body.left());
+            assert!(px(disc.bounds.right().0 / scale) <= row.left());
+            row
+        })
+    };
+    for marker in ["", "DONE"] {
+        view.update_in(cx, |editor, _, cx| {
+            let mut theme = editor.theme().clone();
+            theme.task.done_marker = marker.into();
+            editor.set_theme(theme, cx);
+        });
+        cx.run_until_parked();
+        let _ = check("task", cx);
+        let _ = check("ordered", cx);
+    }
+}
+
 pub(super) fn preview_list_columns_and_rule_height(cx: &mut TestAppContext) {
     let text = "body\n- item\n- [x] task\n1. ordered\n> quoted\n\n---\nend";
     let (view, cx) = cx.add_window_view(|_, cx| Editor::new(text, EditorTheme::standard(cx), cx));

@@ -15,11 +15,17 @@ fn smart_return_line_edits() {
         ("\t*\t猫|", "\t*\t猫\n\t*\t"),
         ("  \t+ 猫|", "  \t+ 猫\n  \t+ "),
         ("1. 猫|\n9. next", "1. 猫\n2. \n9. next"),
+        ("1. 猫|\r\n9. next\n", "1. 猫\r\n2. \r\n9. next\n"),
+        ("a\nb\r\nc\r\n\tlast|", "a\nb\r\nc\r\n\tlast\r\n\t"),
+        ("a\r\nb|\nc\r\n", "a\r\nb\n\nc\r\n"),
         ("  009)\t猫|字", "  009)\t猫\n  10)\t字"),
         ("- [x] 猫|", "- [x] 猫\n- [ ] "),
         ("\t1.\t[X]\t字|", "\t1.\t[X]\t字\n\t2.\t[ ]\t"),
         ("- [ ] text|", "- [ ] text\n- [ ] "),
         ("  - |", ""),
+        ("  - \t |", ""),
+        ("  -  | \t\r\nkeep", "\r\nkeep"),
+        ("999999999. x|", "999999999. x\n999999999. "),
         ("\t3) [x]|", ""),
         ("  |- abc", "  \n  - abc"),
         ("  3|) abc", "  3\n  ) abc"),
@@ -31,12 +37,7 @@ fn smart_return_line_edits() {
         let mut text = input.replace('|', "");
         let scan = BlockScan::scan(&text);
         let line = &scan.lines[scan.line_index_containing(caret)];
-        let edit = return_edit(
-            &text[line.content_range.clone()],
-            line.content_range.start,
-            &line.kind,
-            caret,
-        );
+        let edit = return_edit(&text, line, caret);
         text.replace_range(edit.range, &edit.text);
         assert_eq!(text, expected, "{input:?}");
     }
@@ -49,6 +50,8 @@ fn smart_return_classifies_after_replacing_the_selection() {
         ("  - 猫", "猫", ""),
         ("- 猫\nnext", "猫\nne", "- \n- xt"),
         ("- 猫", "-", "\n 猫"),
+        ("🇨x🇦", "x", "🇨\n🇦"),
+        ("- \rx\n", "x", "\r\n"),
     ] {
         let mut core = EditorCore::new(source);
         let start = source.find(selected).unwrap();
@@ -123,6 +126,26 @@ fn smart_return_key_finishes_ime_before_continuing(cx: &mut TestAppContext) {
     view.read_with(cx, |editor, _| {
         assert_eq!(editor.text(), "- 猫");
         assert_eq!(editor.core().marked_range(), None);
+    });
+    cx.simulate_keystrokes("enter");
+    assert_eq!(view.read_with(cx, |editor, _| editor.text()), "- 猫\n- ");
+}
+
+#[gpui::test]
+fn smart_return_commits_a_selected_ime_candidate(cx: &mut TestAppContext) {
+    cx.update(init);
+    let (view, cx) = cx.add_window_view(|_, cx| Editor::new("- ", EditorTheme::standard(cx), cx));
+    view.update_in(cx, |editor, window, cx| {
+        window.focus(&editor.focus_handle(cx), cx);
+        editor.set_selected_text_range(2..2, window, cx);
+        editor.replace_and_mark_text_in_range(None, "猫", Some(0..1), window, cx);
+        assert_eq!(editor.core().selection().range(), 2..5);
+    });
+    cx.simulate_keystrokes("enter");
+    view.read_with(cx, |editor, _| {
+        assert_eq!(editor.text(), "- 猫");
+        assert_eq!(editor.core().marked_range(), None);
+        assert_eq!(editor.core().selection().range(), 5..5);
     });
     cx.simulate_keystrokes("enter");
     assert_eq!(view.read_with(cx, |editor, _| editor.text()), "- 猫\n- ");

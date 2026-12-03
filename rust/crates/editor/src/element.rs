@@ -192,12 +192,17 @@ impl Editor {
                 if let Some(marked) = &marked {
                     for fragment in self.layout.fragments(buffer, index, marked.clone(), false) {
                         if block.has_underline {
+                            let height = IME_UNDERLINE_THICKNESS * 3.;
+                            let position =
+                                origin + point(fragment.left(), fragment.bottom() - height);
+                            if self.theme.underline.thickness > IME_UNDERLINE_THICKNESS {
+                                window.paint_quad(fill(
+                                    Bounds::new(position, size(fragment.size.width, height)),
+                                    palette.editor_background,
+                                ));
+                            }
                             window.paint_underline(
-                                origin
-                                    + point(
-                                        fragment.left(),
-                                        fragment.bottom() - IME_UNDERLINE_THICKNESS * 3.,
-                                    ),
+                                position,
                                 fragment.size.width,
                                 &UnderlineStyle {
                                     color: Some(palette.editor_text),
@@ -268,6 +273,9 @@ impl Editor {
                 let block_origin = origin + point(px(0.), self.layout.top(index));
                 match &self.layout.block(index).replacement {
                     Some(Replacement::Grid(grid)) => grid.paint(block_origin, window, cx),
+                    Some(Replacement::Canvas(canvas)) => {
+                        failed_images.extend(canvas.paint(block_origin, self.palette(), window));
+                    }
                     Some(Replacement::Image(image) | Replacement::GeneratedImage(image)) => {
                         failed_images.extend(image.paint(block_origin, window))
                     }

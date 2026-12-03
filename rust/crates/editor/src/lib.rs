@@ -14,7 +14,7 @@ mod shaped;
 mod theme;
 mod viewport;
 
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 use editor_core::{EditorCore, Selection};
 use gpui::{
@@ -30,6 +30,7 @@ pub use elements::{
     heading::HeadingAppearance,
     list::ListAppearance,
     math::MathAppearance,
+    mermaid::MermaidAppearance,
     paragraph::ParagraphAppearance,
     strikethrough::StrikethroughAppearance,
     table::TableAppearance,
@@ -53,8 +54,17 @@ pub fn init(cx: &mut App) {
     keys::init(cx);
 }
 
+struct MarkerTextSystem(Arc<dyn gpui::PlatformTextSystem>);
+impl gpui::Global for MarkerTextSystem {}
+
+pub fn init_with_text_system(cx: &mut App, text_system: Arc<dyn gpui::PlatformTextSystem>) {
+    init(cx);
+    cx.set_global(MarkerTextSystem(text_system));
+}
+
 pub struct Editor {
     core: EditorCore,
+    marker_text_system: Option<Arc<dyn gpui::PlatformTextSystem>>,
     theme: EditorTheme,
     preview_options: PreviewOptions,
     tag_colour_provider: Option<TagColourProvider>,
@@ -87,6 +97,9 @@ impl Editor {
         .detach();
         Self {
             core: EditorCore::new(text),
+            marker_text_system: cx
+                .try_global::<MarkerTextSystem>()
+                .map(|system| system.0.clone()),
             theme,
             preview_options: PreviewOptions::default(),
             tag_colour_provider: None,

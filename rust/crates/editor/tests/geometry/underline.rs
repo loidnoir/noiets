@@ -35,6 +35,41 @@ pub(super) fn underline_and_strikethrough_wrap(cx: &mut TestAppContext) {
     });
 }
 
+pub(super) fn thick_formatting_does_not_hide_composition(cx: &mut TestAppContext) {
+    let source = "intro\n__ordinary__";
+    let (view, cx) = open(cx, source, 440., 180.);
+    view.update_in(cx, |editor, window, cx| {
+        let mut theme = editor.theme().clone();
+        theme.underline.thickness = px(12.);
+        editor.set_theme(theme, cx);
+        let at = source.find("ordinary").unwrap();
+        editor.replace_and_mark_text_in_range(Some(at..at + 8), "ordinary", None, window, cx);
+    });
+    cx.run_until_parked();
+    view.update_in(cx, |editor, window, _| {
+        let strokes = window.painted_underlines();
+        let wave = strokes.iter().find(|stroke| stroke.wavy.as_bool()).unwrap();
+        let plain = strokes
+            .iter()
+            .find(|stroke| !stroke.wavy.as_bool())
+            .unwrap();
+        assert_eq!(wave.color, plain.color);
+        let quads = window.painted_quads();
+        assert!(
+            quads.iter().any(|quad| {
+                quad.background == editor.palette().editor_background.into()
+                    && quad.bounds.left().0 <= wave.bounds.left().0 + 1.
+                    && quad.bounds.right().0 >= wave.bounds.right().0 - 1.
+                    && quad.bounds.top().0 <= wave.bounds.top().0
+                    && quad.bounds.bottom().0 >= wave.bounds.bottom().0
+                    && plain.order < quad.order
+                    && quad.order <= wave.order
+            }),
+            "plain={plain:?} wave={wave:?} quads={quads:?}"
+        );
+    });
+}
+
 pub(super) fn underline_uses_run_colour_and_keeps_ime_visible(cx: &mut TestAppContext) {
     let source = "intro\n# [__accent__](url) `code` ==__mark__==\n| __literal__ | cell |";
     let (view, cx) = open(cx, source, 580., 220.);

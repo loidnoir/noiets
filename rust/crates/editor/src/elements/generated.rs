@@ -12,6 +12,8 @@ pub(crate) struct GeneratedKey {
     pub color: [u32; 4],
     pub scale: u32,
     pub fit: [u32; 2],
+    pub family: Option<Arc<str>>,
+    pub dark: bool,
 }
 
 impl GeneratedKey {
@@ -31,6 +33,8 @@ impl GeneratedKey {
             color: [r, g, b, a].map(f32::to_bits),
             scale: scale.to_bits(),
             fit: [fit.width.as_f32().to_bits(), fit.height.as_f32().to_bits()],
+            family: None,
+            dark: false,
         }
     }
 }

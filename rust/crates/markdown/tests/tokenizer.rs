@@ -320,6 +320,13 @@ fn underline_combines_with_nested_styles_and_block_roles() {
 }
 
 #[test]
+fn opening_emphasis_run_followed_by_whitespace_is_literal() {
+    for source in ["__ a__", "___ a___", "** a**", "***\ta***", "**** a****"] {
+        assert!(tokens(source).is_empty(), "{source:?}");
+    }
+}
+
+#[test]
 fn underline_respects_underscore_delimiter_rules() {
     for source in [
         "snake__case__name",
@@ -447,6 +454,58 @@ fn inline_and_display_math() {
 fn currency_is_not_math() {
     assert!(tokens("$5 and $10").is_empty());
     assert!(tokens("costs $1,299.99 today").is_empty());
+}
+
+#[test]
+fn style_closers_skip_opaque_inline_spans() {
+    use TokenKind::*;
+    for (source, style, contents, opaque, inside) in [
+        (
+            "__see [[page__|label]]__",
+            Underline,
+            "see [[page__|label]]",
+            WikiLinkTarget,
+            "page__",
+        ),
+        (
+            "**before `code**stuff` after**",
+            Bold,
+            "before `code**stuff` after",
+            InlineCode,
+            "code**stuff",
+        ),
+        (
+            "*before $a*b$ after*",
+            Italic,
+            "before $a*b$ after",
+            MathContent { display: false },
+            "a*b",
+        ),
+        (
+            "~~see [[page~~|label]]~~",
+            Strikethrough,
+            "see [[page~~|label]]",
+            WikiLinkAlias,
+            "label",
+        ),
+        (
+            "==see https://host/a==b after==",
+            Highlight,
+            "see https://host/a==b after",
+            LinkUrl,
+            "https://host/a==b",
+        ),
+        (
+            "**see https://host/a** after**",
+            Bold,
+            "see https://host/a** after",
+            LinkUrl,
+            "https://host/a**",
+        ),
+    ] {
+        assert_eq!(first(source, style), Some(contents), "{source}");
+        assert_eq!(first(source, opaque), Some(inside), "{source}");
+    }
 }
 
 #[test]

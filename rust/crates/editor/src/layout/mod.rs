@@ -59,6 +59,7 @@ pub(crate) struct LayoutStyle<'a> {
     pub tag_colours: Option<&'a TagColourProvider>,
     pub images: &'a Images,
     pub scale: f32,
+    pub marker_text_system: Option<&'a dyn gpui::PlatformTextSystem>,
 }
 
 impl LayoutCache {
@@ -237,13 +238,15 @@ impl LayoutCache {
             theme,
             palette,
             text_system: WindowTextSystem::new(text_system.clone()),
+            marker_text_system: style.marker_text_system,
             dash: Default::default(),
         };
         for index in self.dirty.drain(..) {
             let slot = &mut self.blocks[index];
             let source = SourceLine::new(buffer, index);
             let raw = self.active.contains(&index);
-            let replacement = block::replacement_for(&self.document, index, raw, &shaper, style);
+            let replacement =
+                block::replacement_for(&self.document, index, raw, width, &shaper, style);
             let block = if let Some(replacement) = replacement {
                 TextBlock::replace(replacement, &source, theme)
             } else {
@@ -269,6 +272,7 @@ impl LayoutCache {
                         index,
                         raw || self.document.generated_fallback(index),
                         boxes,
+                        Some(theme),
                     ),
                     raw,
                     &shaper,

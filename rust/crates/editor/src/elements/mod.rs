@@ -11,12 +11,14 @@ pub(crate) mod inline_code;
 mod link;
 pub(crate) mod list;
 pub(crate) mod math;
+pub(crate) mod mermaid;
 
 use generated::{GeneratedImage, GeneratedKey, GeneratedLine, GeneratedSource};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Generator {
     Math(math::MathStyle),
+    Mermaid,
 }
 
 pub(crate) fn generated_lines(text: &str, lines: &[markdown::Line]) -> Vec<(usize, GeneratedLine)> {
@@ -26,20 +28,27 @@ pub(crate) fn generated_lines(text: &str, lines: &[markdown::Line]) -> Vec<(usiz
             .map(|line| (0, line))
             .collect();
     }
-    if let Some(recipe) = math::display_block(text, lines) {
+    if let Some((recipe, draws_at)) = math::display_block(text, lines)
+        .map(|recipe| (recipe, 1))
+        .or_else(|| mermaid::source(text, lines).map(|recipe| (recipe, 0)))
+    {
         return (0..lines.len())
             .map(|index| {
                 (
                     index,
                     GeneratedLine::Display {
                         recipe: recipe.clone(),
-                        draws: index == 1,
+                        draws: index == draws_at,
                     },
                 )
             })
             .collect();
     }
     Vec::new()
+}
+
+pub(crate) fn generated_code(kind: &LineKind) -> bool {
+    mermaid::is_opening(kind)
 }
 
 pub(crate) fn raw_generated_fallback(text: &str, line: &markdown::Line) -> bool {
@@ -68,6 +77,7 @@ pub(crate) fn generated_key(
 ) -> GeneratedKey {
     match source.producer {
         Generator::Math(style) => math::key(source, style, theme, palette, scale),
+        Generator::Mermaid => mermaid::key(source, theme, palette, scale),
     }
 }
 
@@ -77,11 +87,13 @@ pub(crate) fn render_generated(
 ) -> Option<GeneratedImage> {
     match key.producer {
         Generator::Math(_) => math::render::render(key, svg).ok(),
+        Generator::Mermaid => mermaid::render::render(key),
     }
 }
 
 pub(crate) fn generated_display(
     line: &GeneratedLine,
+    width: Pixels,
     style: &crate::layout::LayoutStyle<'_>,
 ) -> Option<crate::layout::Replacement> {
     let GeneratedLine::Display { recipe, draws } = line else {
@@ -91,6 +103,7 @@ pub(crate) fn generated_display(
     let image = style.images.generated(&key)?;
     match key.producer {
         Generator::Math(_) => Some(math::display(*draws, image, style.theme.math)),
+        Generator::Mermaid => Some(mermaid::display(*draws, image, width, style.theme.mermaid)),
     }
 }
 
@@ -108,6 +121,7 @@ pub(crate) fn generated_inline(
             let image = style.images.generated(&key)?;
             match key.producer {
                 Generator::Math(_) => Some(math::inline(span, image, style.theme.math)),
+                Generator::Mermaid => None,
             }
         })
         .collect()
@@ -365,21 +379,29 @@ pub(crate) fn decoration_geometry(
 ) -> Option<DecorationGeometry> {
     let marker = |checked, ordered| {
         let anchors = anchors?;
-        let (bounds, radius) = list::marker_geometry(
+        let (mut bounds, mut radius) = list::marker_geometry(
             anchors.marker_x,
             anchors.first_baseline,
             ordered,
             task_reserve,
             shaper,
         );
-        if checked == Some(true)
-            && let Some(glyph) =
+        if checked == Some(true) {
+            let start =
+                (anchors.marker_x - if ordered { task_reserve } else { px(0.) }).max(px(0.));
+            let end = start + list::dash_metrics(shaper).1.max(px(0.));
+            if let Some(glyph) =
                 task::DoneGlyph::shape(shaper, crate::shaped::role(shaper.theme, base))
-        {
-            return Some(DecorationGeometry::DoneGlyph {
-                center: bounds.center(),
-                glyph: Box::new(glyph),
-            });
+                && let Some(center) = glyph.center_in(bounds.center(), start..end)
+            {
+                return Some(DecorationGeometry::DoneGlyph {
+                    center,
+                    glyph: Box::new(glyph),
+                });
+            }
+            radius = radius.min((end - start) / 2.).max(px(0.));
+            bounds.origin.x = (bounds.center().x - radius).clamp(start, end - radius * 2.);
+            bounds.size = gpui::size(radius * 2., radius * 2.);
         }
         Some(DecorationGeometry::Marker {
             bounds,

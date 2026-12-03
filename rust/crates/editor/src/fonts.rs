@@ -30,17 +30,15 @@ const MONTSERRAT: [&[u8]; 4] = [
     bundled_font!("Montserratarm-Bold.otf"),
 ];
 
+pub(crate) fn bundled_fonts() -> impl Iterator<Item = &'static [u8]> {
+    LIBRON.into_iter().chain(MONTSERRAT)
+}
+
 pub(crate) fn register(text_system: &TextSystem) {
     #[cfg(target_os = "macos")]
     macos::register_cascade_fonts();
     text_system
-        .add_fonts(
-            LIBRON
-                .into_iter()
-                .chain(MONTSERRAT)
-                .map(Cow::Borrowed)
-                .collect(),
-        )
+        .add_fonts(bundled_fonts().map(Cow::Borrowed).collect())
         .expect("could not load the bundled editor fonts");
 }
 

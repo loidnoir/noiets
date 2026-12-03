@@ -191,6 +191,20 @@ flowchart TD
     B -->|No| D[Show source]
 ```
 
+```mermaid
+sequenceDiagram
+    participant E as Editor
+    participant R as Renderer
+    E->>R: Typeset diagram
+    R-->>E: Preview ready
+```
+
+Invalid Mermaid stays as a code block:
+
+```mermaid
+not a diagram
+```
+
 ## Other scripts
 
 Armenian: Բարեւ աշխարհ. Japanese: 日本語の入力も試してみてください。 Chinese: 中文也可以输入。 Emoji: 🙂 👩🏽‍💻 🌱.

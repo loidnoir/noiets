@@ -87,8 +87,12 @@ pub(super) fn token_style(style: &mut Style) {
     style.ink = Ink::Text;
 }
 
-pub(super) fn badge_style(runs: &mut Runs, range: Range<usize>) {
-    runs.apply(range, |style| style.tag_badge = true);
+pub(super) fn badge_style(runs: &mut Runs, range: Range<usize>, appearance: TagChipAppearance) {
+    runs.apply(range, |style| {
+        style.placement = crate::presentation::RunPlacement::CapCentered {
+            size_delta: appearance.text_size_delta,
+        }
+    });
 }
 
 pub(super) struct TagSpan<'a> {
@@ -157,12 +161,6 @@ impl Default for TagChipAppearance {
             opacity: 0.14,
             text_size_delta: px(-2.),
         }
-    }
-}
-
-impl TagChipAppearance {
-    pub(crate) fn text_size(self, base: Pixels) -> Pixels {
-        (base + self.text_size_delta).max(px(1.))
     }
 }
 

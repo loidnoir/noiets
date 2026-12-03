@@ -71,7 +71,9 @@ impl Document {
             .iter()
             .enumerate()
             .filter_map(|(index, line)| {
-                (!matches!(line.kind, LineKind::Code { .. })).then_some(index)
+                (!matches!(line.kind, LineKind::Code { .. })
+                    || elements::generated_code(&scan.lines[block_runs[index].start].kind))
+                .then_some(index)
             })
             .collect();
         Self {
@@ -251,8 +253,7 @@ impl Document {
     }
 
     pub fn generated_fallback(&self, index: usize) -> bool {
-        matches!(self.generated(index), Some(GeneratedLine::Display { .. }))
-            || elements::raw_generated_fallback(&self.text, &self.scan.lines[index])
+        elements::raw_generated_fallback(&self.text, &self.scan.lines[index])
     }
 
     pub fn generated(&self, index: usize) -> Option<&GeneratedLine> {
@@ -310,7 +311,7 @@ impl Document {
 
     pub fn line_at(&self, offset: usize) -> (&str, &markdown::Line) {
         let line = &self.scan.lines[self.scan.line_index_containing(offset)];
-        (&self.text[line.content_range.clone()], line)
+        (&self.text, line)
     }
 
     pub fn code_band(&self, index: usize) -> Option<CodeBand> {
@@ -341,7 +342,7 @@ impl Document {
 
     #[cfg(test)]
     pub fn presentation(&self, index: usize, raw: bool) -> Presentation {
-        self.presentation_with_boxes(index, raw, Vec::new())
+        self.presentation_with_boxes(index, raw, Vec::new(), None)
     }
 
     pub fn presentation_with_boxes(
@@ -349,6 +350,7 @@ impl Document {
         index: usize,
         raw: bool,
         boxes: Vec<crate::shaped::InlineBox>,
+        theme: Option<&crate::EditorTheme>,
     ) -> Presentation {
         presentation::build(
             &self.text,
@@ -356,6 +358,7 @@ impl Document {
             raw || self.image(index).is_some(),
             self.code_band(index),
             boxes,
+            theme,
         )
     }
 }

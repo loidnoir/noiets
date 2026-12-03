@@ -47,7 +47,6 @@ fn only_preview_tag_runs_carry_badge_sizing() {
         for raw in [false, true] {
             let p = doc.presentation(0, raw);
             let mut start = 0;
-            let appearance = TagChipAppearance::default();
             let badges = p
                 .runs
                 .iter()
@@ -55,7 +54,7 @@ fn only_preview_tag_runs_carry_badge_sizing() {
                     let text = &p.text[start..run.end];
                     start = run.end;
                     let base = gpui::px(16.);
-                    let size = run.style.text_size(base, appearance);
+                    let size = run.style.placement.size(base);
                     (size != base).then_some((text, run.style.face, size))
                 })
                 .collect::<Vec<_>>();

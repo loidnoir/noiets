@@ -302,6 +302,7 @@ fn navigation_and_ime_use_each_blocks_row_height(cx: &mut TestAppContext) {
                 options: editor.preview_options,
                 tag_colours: None,
                 scale: 1.,
+                marker_text_system: None,
                 images: &editor.images,
             },
             cx.text_system(),

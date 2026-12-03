@@ -136,6 +136,7 @@ impl Editor {
                     tag_colours: self.tag_colour_provider.as_ref(),
                     images: &self.images,
                     scale: self.scale,
+                    marker_text_system: self.marker_text_system.as_deref(),
                 },
                 text_system,
             );

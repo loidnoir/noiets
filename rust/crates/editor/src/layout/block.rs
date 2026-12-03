@@ -11,7 +11,7 @@ use crate::{
         self, BlockMetrics, DecorationGeometry, MetricsInput, RowAnchors,
         chip::{self, Chip},
         code_block::CodeBand,
-        image::ImageRow,
+        image::{CanvasRow, ImageRow},
     },
     presentation::Presentation,
     preview::{BlockDecoration, Link},
@@ -41,12 +41,14 @@ pub(crate) enum Replacement {
     FencePadding { height: Pixels, indent: Pixels },
     Image(ImageRow),
     GeneratedImage(ImageRow),
+    Canvas(CanvasRow),
 }
 
 pub(super) fn replacement_for(
     document: &Document,
     index: usize,
     raw: bool,
+    width: Pixels,
     shaper: &BlockShaper<'_>,
     style: &super::LayoutStyle<'_>,
 ) -> Option<Replacement> {
@@ -58,7 +60,7 @@ pub(super) fn replacement_for(
                 .map_or(Replacement::TableDelimiter, Replacement::Grid),
         )
     } else if let Some(generated) = document.generated(index)
-        && let Some(replacement) = elements::generated_display(generated, style)
+        && let Some(replacement) = elements::generated_display(generated, width, style)
     {
         Some(replacement)
     } else {
@@ -76,6 +78,7 @@ impl Replacement {
             Self::TableDelimiter => theme.table.delimiter_height,
             Self::FencePadding { height, .. } => *height,
             Self::Image(image) | Self::GeneratedImage(image) => image.height(),
+            Self::Canvas(canvas) => canvas.height(),
         }
     }
 }

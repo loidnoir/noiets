@@ -10,7 +10,7 @@ use crate::{
     EditorPalette, EditorTheme, FontRole,
     display_map::DisplayMap,
     elements::{self, heading, highlight, strikethrough, underline},
-    presentation::{Face, Presentation},
+    presentation::{Face, Presentation, RunPlacement},
 };
 
 #[derive(Clone, Copy)]
@@ -77,6 +77,7 @@ struct SizeGroup<'a> {
     object: Option<&'a InlineBox>,
     size: Pixels,
     nominal_size: Pixels,
+    placement: RunPlacement,
     end: usize,
     runs: Vec<TextRun>,
     minimum_width: Pixels,
@@ -87,6 +88,7 @@ pub(crate) struct BlockShaper<'a> {
     pub theme: &'a EditorTheme,
     pub palette: EditorPalette,
     pub text_system: WindowTextSystem,
+    pub marker_text_system: Option<&'a dyn gpui::PlatformTextSystem>,
     pub dash: OnceCell<(Pixels, Pixels)>,
 }
 
@@ -114,7 +116,7 @@ impl BlockShaper<'_> {
             && groups.len() <= 1
             && groups
                 .first()
-                .is_none_or(|group| group.size == group.nominal_size)
+                .is_none_or(|group| group.placement == RunPlacement::Baseline)
             && stop.is_none()
             && first_inset == px(0.)
         {
@@ -193,6 +195,7 @@ impl BlockShaper<'_> {
                     object: Some(item),
                     size: px(0.),
                     nominal_size: px(0.),
+                    placement: RunPlacement::Baseline,
                     end: span.end,
                     runs: Vec::new(),
                     minimum_width: px(0.),
@@ -219,17 +222,20 @@ impl BlockShaper<'_> {
             }
             let color = elements::ink_colour(styled.style.ink, palette);
             let nominal_size = role.size.max(px(1.));
-            let size = styled.style.text_size(nominal_size, theme.tag_chip);
+            let placement = styled.style.placement;
+            let size = placement.size(nominal_size);
             if groups.last().is_none_or(|group| {
                 group.object.is_some()
                     || group.size != size
                     || group.nominal_size != nominal_size
+                    || group.placement != placement
                     || stop.is_some_and(|stop| stop.column == offset)
             }) {
                 groups.push(SizeGroup {
                     object: None,
                     size,
                     nominal_size,
+                    placement,
                     end: offset,
                     runs: Vec::new(),
                     minimum_width: px(0.),
@@ -425,7 +431,7 @@ impl MixedLine {
     ) -> (Self, Vec<RowEdge>) {
         let (geometry, groups, mut boxes) = shape_mixed_groups(&text, groups, text_system);
         let breaks = mixed_wraps(&geometry, buffer, start, &text, widths, map, &boxes);
-        let pieces = split_mixed_groups(groups, &breaks);
+        let pieces = split_mixed_groups(groups, &breaks, text_system);
         for item in &mut boxes {
             item.row = breaks.partition_point(|edge| edge.column <= item.edges.display.start);
             item.row_x = item
@@ -489,22 +495,31 @@ struct ShapedGroup {
     end: usize,
     x: Pixels,
     line: ShapedLine,
-    centered_cap_height: Option<Pixels>,
+    cap_centered: bool,
 }
 
-impl SizeGroup<'_> {
-    fn row_metrics(&self, line: &ShapedLine, text_system: &WindowTextSystem) -> (Pixels, Pixels) {
-        if self.size == self.nominal_size {
-            return (line.ascent, line.descent);
+impl Piece {
+    fn new(
+        row: usize,
+        x: Pixels,
+        line: ShapedLine,
+        cap_centered: bool,
+        text_system: &WindowTextSystem,
+    ) -> Self {
+        let centered_cap_height = if cap_centered {
+            line.runs
+                .iter()
+                .map(|run| text_system.cap_height(run.font_id, line.font_size))
+                .max()
+        } else {
+            None
+        };
+        Self {
+            row,
+            x,
+            line,
+            centered_cap_height,
         }
-        let mut ascent = px(0.);
-        let mut descent = px(0.);
-        for run in &self.runs {
-            let font = text_system.resolve_font(&run.font);
-            ascent = ascent.max(text_system.ascent(font, self.nominal_size));
-            descent = descent.max(text_system.descent(font, self.nominal_size).abs());
-        }
-        (ascent, descent)
     }
 }
 
@@ -558,29 +573,28 @@ fn shape_mixed_groups(
                 run
             }));
         geometry.width += line.width.max(group.minimum_width) + group.trailing_pad;
-        let (ascent, descent) = group.row_metrics(&line, text_system);
-        geometry.ascent = geometry.ascent.max(ascent);
-        geometry.descent = geometry.descent.max(descent);
-        let centered_cap_height = (group.size != group.nominal_size).then(|| {
-            line.runs
-                .iter()
-                .map(|run| text_system.cap_height(run.font_id, group.size))
-                .max()
-                .unwrap_or_default()
-        });
+        let cap_centered = matches!(group.placement, RunPlacement::CapCentered { .. });
+        if !cap_centered {
+            geometry.ascent = geometry.ascent.max(line.ascent);
+            geometry.descent = geometry.descent.max(line.descent);
+        }
         shaped_groups.push(ShapedGroup {
             start: offset,
             end: group.end,
             x,
             line,
-            centered_cap_height,
+            cap_centered,
         });
         offset = group.end;
     }
     (geometry, shaped_groups, boxes)
 }
 
-fn split_mixed_groups(shaped_groups: Vec<ShapedGroup>, breaks: &[RowEdge]) -> Vec<Piece> {
+fn split_mixed_groups(
+    shaped_groups: Vec<ShapedGroup>,
+    breaks: &[RowEdge],
+    text_system: &WindowTextSystem,
+) -> Vec<Piece> {
     let mut pieces = Vec::new();
     let mut row = 0;
     let mut row_x = px(0.);
@@ -589,7 +603,7 @@ fn split_mixed_groups(shaped_groups: Vec<ShapedGroup>, breaks: &[RowEdge]) -> Ve
         end,
         x,
         line,
-        centered_cap_height,
+        cap_centered,
     } in shaped_groups
     {
         let mut cursor = line.cursor();
@@ -597,12 +611,13 @@ fn split_mixed_groups(shaped_groups: Vec<ShapedGroup>, breaks: &[RowEdge]) -> Ve
         while let Some(edge) = breaks.get(row).filter(|edge| edge.column <= end) {
             if edge.column > from {
                 let x = x + cursor.x_offset() - row_x;
-                pieces.push(Piece {
+                pieces.push(Piece::new(
                     row,
                     x,
-                    line: cursor.take_until(edge.column - start),
-                    centered_cap_height,
-                });
+                    cursor.take_until(edge.column - start),
+                    cap_centered,
+                    text_system,
+                ));
             }
             from = from.max(edge.column);
             row_x = edge.x;
@@ -615,12 +630,7 @@ fn split_mixed_groups(shaped_groups: Vec<ShapedGroup>, breaks: &[RowEdge]) -> Ve
             } else {
                 cursor.take_until(end - start)
             };
-            pieces.push(Piece {
-                row,
-                x,
-                line,
-                centered_cap_height,
-            });
+            pieces.push(Piece::new(row, x, line, cap_centered, text_system));
         }
     }
     pieces

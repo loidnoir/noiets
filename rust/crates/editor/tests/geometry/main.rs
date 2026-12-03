@@ -3,12 +3,13 @@ mod fonts;
 mod helpers;
 mod images;
 mod math;
+mod mermaid;
 mod navigation;
 mod tables;
 mod tags;
 mod underline;
 
-use editor::init;
+use editor::init_with_text_system;
 use gpui::{TestAppContext, TestDispatcher};
 
 use self::{decorations::*, fonts::font_roles_resolve, images::*, navigation::*, tables::*};
@@ -17,7 +18,7 @@ fn main() {
     let text_system = gpui_platform::current_platform(true).text_system();
     let mut cx =
         TestAppContext::build_with_text_system(TestDispatcher::new(0), None, text_system.clone());
-    cx.update(init);
+    cx.update(|cx| init_with_text_system(cx, text_system.clone()));
     font_roles_resolve(&mut cx, text_system.as_ref());
     let checks = [
         wrapped_navigation,
@@ -35,6 +36,7 @@ fn main() {
         drag_clamps_to_visible_rows_across_spacing,
         click_and_navigation_enter_the_rendered_character,
         preview_list_columns_and_rule_height,
+        task_marker_falls_back_inside_the_gutter,
         preview_list_and_rule_quads,
         code_band_corner_quads,
         wrapped_list_reserves_only_the_first_row,
@@ -52,6 +54,7 @@ fn main() {
         math::tall_atomic_boxes_wrap_without_expanding_other_rows,
         math::oversized_inline_box_wraps_alone_and_clips_selection,
         math::display_block_fit_alignment_and_collapsed_rows,
+        mermaid::mermaid_canvas_geometry_and_raw_reveal,
         equal_code_band_padding,
         preview_draws_joined_quote_bars_and_wrapped_chips,
         hidden_caret_edges_survive_edit_and_undo,
@@ -59,10 +62,13 @@ fn main() {
         drag_reveal_does_not_reverse_selection,
         underline::underline_and_strikethrough_wrap,
         underline::underline_uses_run_colour_and_keeps_ime_visible,
+        underline::thick_formatting_does_not_hide_composition,
         tags::tag_badges_shrink_and_center_without_moving_the_row,
+        tags::wrapped_fallback_tag_uses_each_fragments_cap_height,
     ];
     for check in checks {
         check(&mut cx);
     }
+    mermaid::capture_if_requested();
     println!("{} geometry checks passed", checks.len() + 1);
 }

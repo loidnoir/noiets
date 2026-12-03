@@ -33,9 +33,18 @@ pub(crate) enum ChipKind {
 }
 
 impl ChipKind {
-    pub(crate) fn style_text(&self, runs: &mut crate::presentation::Runs, range: &Range<usize>) {
+    pub(crate) fn style_text(
+        &self,
+        runs: &mut crate::presentation::Runs,
+        range: &Range<usize>,
+        theme: Option<&EditorTheme>,
+    ) {
         match self {
-            Self::Tag(_) => tag::badge_style(runs, range.clone()),
+            Self::Tag(_) => tag::badge_style(
+                runs,
+                range.clone(),
+                theme.map_or_else(Default::default, |theme| theme.tag_chip),
+            ),
             Self::InlineCode => {}
         }
     }

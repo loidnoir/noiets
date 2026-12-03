@@ -88,24 +88,42 @@ impl Context<'_> {
     }
 
     fn code_span(&mut self, i: usize) -> usize {
-        let len = self.run_length(i, '`');
-        let content_start = i + len;
+        let content_start = i + self.run_length(i, '`');
+        if let Some(content_end) = self.code_end(i, content_start) {
+            let end = content_end + content_start - i;
+            self.emit(TokenKind::InlineCodeMarker, i..content_start);
+            self.emit(TokenKind::InlineCode, content_start..content_end);
+            self.emit(TokenKind::InlineCodeMarker, content_end..end);
+            end
+        } else {
+            content_start
+        }
+    }
+
+    fn code_end(&self, i: usize, content_start: usize) -> Option<usize> {
+        let len = content_start - i;
         let mut j = content_start;
         while let Some(offset) = self.text[j..].find('`') {
             j += offset;
             let close_len = self.run_length(j, '`');
             if close_len == len {
-                self.emit(TokenKind::InlineCodeMarker, i..content_start);
-                self.emit(TokenKind::InlineCode, content_start..j);
-                self.emit(TokenKind::InlineCodeMarker, j..j + len);
-                return j + len;
+                return Some(j);
             }
             j += close_len;
         }
-        content_start
+        None
     }
 
     fn math(&mut self, i: usize) -> Option<usize> {
+        let (content, display) = self.math_content(i)?;
+        let end = content.end + content.start - i;
+        self.emit(TokenKind::MathMarker, i..content.start);
+        self.emit(TokenKind::MathContent { display }, content.clone());
+        self.emit(TokenKind::MathMarker, content.end..end);
+        Some(end)
+    }
+
+    fn math_content(&self, i: usize) -> Option<(Range<usize>, bool)> {
         if self.is_escaped(i) {
             return None;
         }
@@ -132,15 +150,24 @@ impl Context<'_> {
             {
                 return None;
             }
-            self.emit(TokenKind::MathMarker, i..content_start);
-            self.emit(TokenKind::MathContent { display }, content_start..j);
-            self.emit(TokenKind::MathMarker, j..j + marker_len);
-            return Some(j + marker_len);
+            return Some((content_start..j, display));
         }
         None
     }
 
     fn wiki_link(&mut self, i: usize) -> Option<usize> {
+        let (close, pipe) = self.wiki_content(i)?;
+        self.emit(TokenKind::WikiLinkMarker, i..i + 2);
+        self.emit(TokenKind::WikiLinkTarget, i + 2..pipe.unwrap_or(close));
+        if let Some(pipe) = pipe {
+            self.emit(TokenKind::WikiLinkMarker, pipe..pipe + 1);
+            self.emit(TokenKind::WikiLinkAlias, pipe + 1..close);
+        }
+        self.emit(TokenKind::WikiLinkMarker, close..close + 2);
+        Some(close + 2)
+    }
+
+    fn wiki_content(&self, i: usize) -> Option<(usize, Option<usize>)> {
         if self.at(i + 1) != Some('[') {
             return None;
         }
@@ -153,14 +180,7 @@ impl Context<'_> {
                     if j == target_start {
                         return None;
                     }
-                    self.emit(TokenKind::WikiLinkMarker, i..target_start);
-                    self.emit(TokenKind::WikiLinkTarget, target_start..pipe.unwrap_or(j));
-                    if let Some(pipe) = pipe {
-                        self.emit(TokenKind::WikiLinkMarker, pipe..pipe + 1);
-                        self.emit(TokenKind::WikiLinkAlias, pipe + 1..j);
-                    }
-                    self.emit(TokenKind::WikiLinkMarker, j..j + 2);
-                    return Some(j + 2);
+                    return Some((j, pipe));
                 }
                 '[' => return None,
                 '|' if pipe.is_none() => pipe = Some(j),
@@ -211,12 +231,12 @@ impl Context<'_> {
             return None;
         }
         let run = self.run_length(i, delimiter);
+        if is_space(self.at(i + run)) {
+            return Some(i + run);
+        }
         for len in (1..=run.min(3)).rev() {
             let content_start = i + len;
-            if is_space(self.at(content_start)) {
-                continue;
-            }
-            if let Some(close) = self.emphasis_close(content_start, delimiter, len) {
+            if let Some(close) = self.style_close(content_start, delimiter, len, true) {
                 let kind = match (delimiter, len) {
                     ('_', 3) => TokenKind::UnderlineItalic,
                     ('_', 2) => TokenKind::Underline,
@@ -231,26 +251,64 @@ impl Context<'_> {
         Some(i + run)
     }
 
-    fn emphasis_close(&self, from: usize, delimiter: char, len: usize) -> Option<usize> {
+    fn style_close(
+        &self,
+        from: usize,
+        delimiter: char,
+        len: usize,
+        emphasis: bool,
+    ) -> Option<usize> {
+        let matches = |at, run| {
+            run >= len
+                && (!emphasis || at > from)
+                && !is_space(self.before(at))
+                && (delimiter != '_' || !is_word(self.at(at + run)))
+        };
         let mut j = from;
+        let mut url_suffix = None;
         while let Some(c) = self.at(j) {
             if let Some(end) = self.reserved_end(j) {
                 j = end;
-            } else if c == delimiter && !self.is_escaped(j) {
+                continue;
+            }
+            let opaque = match c {
+                '\\' => Some(j + 1 + self.at(j + 1).map_or(0, char::len_utf8)),
+                '`' => {
+                    let content = j + self.run_length(j, '`');
+                    Some(
+                        self.code_end(j, content)
+                            .map_or(content, |close| close + content - j),
+                    )
+                }
+                '$' => self
+                    .math_content(j)
+                    .map(|(range, _)| range.end + range.start - j),
+                '[' => self.wiki_content(j).map(|(close, _)| close + 2),
+                'h' => self.autolink_end(j).inspect(|&end| {
+                    let run = self.text[j..end]
+                        .bytes()
+                        .rev()
+                        .take_while(|&c| c == delimiter as u8)
+                        .count();
+                    if matches(end - run, run) && !self.is_escaped(end - run) {
+                        url_suffix.get_or_insert(end - run);
+                    }
+                }),
+                _ => None,
+            };
+            if let Some(end) = opaque {
+                j = end;
+            } else if c == delimiter {
                 let run = self.run_length(j, delimiter);
-                if run >= len
-                    && j > from
-                    && !is_space(self.before(j))
-                    && (delimiter != '_' || !is_word(self.at(j + run)))
-                {
+                if matches(j, run) && !self.is_escaped(j) {
                     return Some(j);
                 }
-                j += run;
+                j += if emphasis { run } else { 1 };
             } else {
                 j += c.len_utf8();
             }
         }
-        None
+        url_suffix
     }
 
     fn paired_style(&mut self, i: usize, delimiter: char, kind: TokenKind) -> Option<usize> {
@@ -261,15 +319,9 @@ impl Context<'_> {
         if is_space(self.at(content_start)) {
             return None;
         }
-        for (offset, _) in self.text[content_start..].match_indices(delimiter) {
-            let j = content_start + offset;
-            if self.at(j + 1) == Some(delimiter) && !self.is_escaped(j) && !is_space(self.before(j))
-            {
-                self.emit_style(i, content_start, j, 2, kind);
-                return Some(content_start);
-            }
-        }
-        None
+        let close = self.style_close(content_start, delimiter, 2, false)?;
+        self.emit_style(i, content_start, close, 2, kind);
+        Some(content_start)
     }
 
     fn emit_style(
@@ -309,6 +361,12 @@ impl Context<'_> {
     }
 
     fn autolink(&mut self, i: usize) -> Option<usize> {
+        let end = self.autolink_end(i)?;
+        self.emit(TokenKind::LinkUrl, i..end);
+        Some(end)
+    }
+
+    fn autolink_end(&self, i: usize) -> Option<usize> {
         if is_word(self.before(i)) {
             return None;
         }
@@ -329,9 +387,7 @@ impl Context<'_> {
         if url_body.is_empty() {
             return None;
         }
-        let end = i + rest.len() - body.len() + url_body.len();
-        self.emit(TokenKind::LinkUrl, i..end);
-        Some(end)
+        Some(i + rest.len() - body.len() + url_body.len())
     }
 }
 

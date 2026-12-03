@@ -38,6 +38,7 @@ pub(crate) struct DoneGlyph {
 
 impl DoneGlyph {
     pub(super) fn shape(shaper: &BlockShaper<'_>, role: &FontRole) -> Option<Self> {
+        let platform = shaper.marker_text_system?;
         let marker = &shaper.theme.task.done_marker;
         if marker.trim().is_empty() || marker.contains(['\n', '\r']) {
             return None;
@@ -60,14 +61,10 @@ impl DoneGlyph {
                 if glyph.id.0 == 0 {
                     return None;
                 }
-                let ch = marker.get(glyph.index..)?.chars().next()?;
-                if ch.is_whitespace() {
-                    continue;
-                }
-                let bounds = shaper
-                    .text_system
-                    .typographic_bounds(run.font_id, size, ch)
-                    .ok()?;
+                let units = shaper.text_system.units_per_em(run.font_id) as f32;
+                let bounds = (platform.typographic_bounds(run.font_id, glyph.id).ok()? / units
+                    * size.as_f32())
+                .map(px);
                 if bounds.size.width > px(0.) && bounds.size.height > px(0.) {
                     let bounds = Bounds::new(
                         glyph.position + point(bounds.left(), -bounds.bottom()),
@@ -78,6 +75,17 @@ impl DoneGlyph {
             }
         }
         Some(Self { line, ink: ink? })
+    }
+
+    pub(super) fn center_in(
+        &self,
+        center: Point<Pixels>,
+        gutter: Range<Pixels>,
+    ) -> Option<Point<Pixels>> {
+        let half = self.ink.size.width / 2.;
+        let min = gutter.start + half;
+        let max = gutter.end - half;
+        (min <= max).then(|| point(center.x.clamp(min, max), center.y))
     }
 
     fn paint_origin(&self, center: Point<Pixels>, height: Pixels) -> Point<Pixels> {
@@ -154,76 +162,4 @@ pub(super) fn paint(
 pub(super) fn block_metrics(metrics: &mut BlockMetrics, shaper: &BlockShaper<'_>) {
     metrics.task_reserve = reserve(shaper, list::dash_metrics(shaper).1);
     metrics.first_indent = metrics.task_reserve;
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Editor, EditorTheme, elements::DecorationGeometry};
-    use gpui::{EntityInputHandler, TestAppContext};
-
-    #[gpui::test]
-    fn done_marker_caches_the_glyph_without_changing_task_geometry(cx: &mut TestAppContext) {
-        let source = "body\n- [x] lower\n- [X] upper\n1. [x] ordered";
-        let (view, cx) =
-            cx.add_window_view(|_, cx| Editor::new(source, EditorTheme::standard(cx), cx));
-        cx.run_until_parked();
-        let snapshot = |cx: &mut gpui::VisualTestContext, marker: &str| {
-            view.update_in(cx, |editor, window, cx| {
-                let bounds = window.bounds();
-                ["lower", "upper", "ordered"].map(|text| {
-                    let at = source.find(text).unwrap();
-                    let index = editor.core().buffer().offset_to_point(at).line;
-                    let row = editor.bounds_for_range(at..at, bounds, window, cx).unwrap();
-                    let decoration = editor
-                        .layout
-                        .block_decoration(index, bounds.size.width)
-                        .unwrap();
-                    let center = match decoration {
-                        DecorationGeometry::DoneGlyph { center, glyph } => {
-                            assert_eq!(glyph.line.text.as_ref(), marker);
-                            assert!(
-                                glyph
-                                    .line
-                                    .runs
-                                    .iter()
-                                    .flat_map(|run| &run.glyphs)
-                                    .all(|glyph| glyph.id.0 != 0)
-                            );
-                            let height = glyph.line.ascent + glyph.line.descent;
-                            let painted_ink = glyph.paint_origin(center, height)
-                                + point(px(0.), baseline(height, &glyph.line))
-                                + glyph.ink.center();
-                            assert!((painted_ink.x - center.x).abs() <= px(0.5));
-                            assert!((painted_ink.y - center.y).abs() <= px(0.5));
-                            center
-                        }
-                        DecorationGeometry::Marker {
-                            bounds,
-                            task: Some(true),
-                            ..
-                        } if marker.is_empty() => bounds.center(),
-                        _ => panic!("missing shaped task marker for {text:?}, marker={marker:?}"),
-                    };
-                    (row, center)
-                })
-            })
-        };
-        let default = snapshot(cx, "✓");
-        for marker in ["OK", ""] {
-            view.update_in(cx, |editor, _, cx| {
-                let mut theme = editor.theme().clone();
-                theme.task.done_marker = marker.into();
-                editor.set_theme(theme, cx);
-            });
-            cx.run_until_parked();
-            for ((row, center), (original_row, original_center)) in
-                snapshot(cx, marker).into_iter().zip(default)
-            {
-                assert_eq!(row, original_row);
-                assert!((center.x - original_center.x).abs() <= px(0.5));
-                assert!((center.y - original_center.y).abs() <= px(0.5));
-            }
-        }
-    }
 }

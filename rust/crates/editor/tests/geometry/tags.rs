@@ -5,6 +5,72 @@ use gpui::{EntityInputHandler, Modifiers, TestAppContext, TextRun, point, px, un
 
 use super::helpers::open;
 
+pub(super) fn wrapped_fallback_tag_uses_each_fragments_cap_height(cx: &mut TestAppContext) {
+    let tag = "#ABCDEFGHIJK日本語日本語日本語";
+    let source = format!("intro\n__x {tag} end__");
+    let (view, cx) = open(cx, &source, 89., 300.);
+    view.update_in(cx, |editor, window, cx| {
+        let bounds = window.bounds();
+        let scale = window.scale_factor();
+        let role = editor.theme().fonts.body.clone();
+        let size = role.size + editor.theme().tag_chip.text_size_delta;
+        let start = source.find(tag).unwrap();
+        let mut at = |offset| {
+            editor
+                .bounds_for_range(offset..offset, bounds, window, cx)
+                .unwrap()
+        };
+        let normal_height = at(0).size.height;
+        let mut fragments: Vec<(usize, gpui::Bounds<gpui::Pixels>)> = Vec::new();
+        for (index, _) in tag.chars().enumerate() {
+            let caret = at(start + index);
+            if fragments
+                .last()
+                .is_none_or(|(_, row)| row.top() != caret.top())
+            {
+                assert_eq!(caret.size.height, normal_height);
+                fragments.push((index, caret));
+            }
+        }
+        assert!(fragments.len() >= 3);
+        let strokes = window.painted_underlines();
+        for (index, &(from, row)) in fragments.iter().enumerate() {
+            let to = fragments
+                .get(index + 1)
+                .map_or(tag.chars().count(), |p| p.0);
+            let label: String = tag.chars().skip(from).take(to - from).collect();
+            let line = window.text_system().shape_line(
+                label.clone().into(),
+                size,
+                &[TextRun {
+                    len: label.len(),
+                    font: role.font.clone(),
+                    ..Default::default()
+                }],
+                None,
+            );
+            let cap = line
+                .runs
+                .iter()
+                .map(|run| window.text_system().cap_height(run.font_id, size))
+                .max()
+                .unwrap();
+            let bottom_offset = underline_y_offset(normal_height, line.ascent, line.descent)
+                - (normal_height + line.ascent - line.descent) / 2.;
+            let expected = window.pixel_snap(row.center().y + cap / 2. + bottom_offset);
+            assert!(
+                strokes
+                    .iter()
+                    .any(
+                        |stroke| (px(stroke.bounds.left().0 / scale) - row.left()).abs() <= px(0.5)
+                            && (px(stroke.bounds.top().0 / scale) - expected).abs() <= px(0.01)
+                    ),
+                "{label}: expected {expected:?}"
+            );
+        }
+    });
+}
+
 pub(super) fn tag_badges_shrink_and_center_without_moving_the_row(cx: &mut TestAppContext) {
     let source = "intro\n__LEFT REF RIGHT__\n__LEFT #TAG RIGHT__";
     let (view, cx) = open(cx, source, 500., 250.);
@@ -16,7 +82,7 @@ pub(super) fn tag_badges_shrink_and_center_without_moving_the_row(cx: &mut TestA
         })
     });
     let mut click = None;
-    for delta in [-2., 0., -4.] {
+    for delta in [-2_f32, 0., -4., 40.] {
         if delta != -2. {
             view.update_in(cx, |editor, _, cx| {
                 let mut theme = editor.theme().clone();
@@ -29,7 +95,7 @@ pub(super) fn tag_badges_shrink_and_center_without_moving_the_row(cx: &mut TestA
             let bounds = window.bounds();
             let scale = window.scale_factor();
             let role = editor.theme().fonts.body.clone();
-            let size = role.size + px(delta);
+            let size = role.size + px(delta.min(0.));
             let tag_start = source.find("#TAG").unwrap();
             let base = window.text_system().shape_line(
                 "#TAG".into(),
@@ -98,6 +164,8 @@ pub(super) fn tag_badges_shrink_and_center_without_moving_the_row(cx: &mut TestA
             assert!((before - after).abs() <= 0.5);
             if delta < 0. {
                 assert!(tag.size.width < base.width);
+            }
+            {
                 let font_id = small.runs[0].font_id;
                 let cap = window.text_system().cap_height(font_id, size);
                 let baseline_from_underline =

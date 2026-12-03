@@ -8,7 +8,7 @@ use crate::elements::table::whitespace;
 use gpui::{App, RenderImage, Resource, Task, Window};
 use markdown::{TokenKind, inline_tokens};
 pub use row::ImageAppearance;
-pub(crate) use row::ImageRow;
+pub(crate) use row::{CanvasRow, ImageRow};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
