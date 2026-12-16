@@ -7,7 +7,7 @@ use crate::{
     elements::code_block::{self, CodeBand},
     elements::image::{self, ImageLine},
     elements::table::{self, Table},
-    elements::{self, generated::GeneratedLine},
+    elements::{self, generated::{GeneratedIndex, GeneratedLine, GeneratedKey, GeneratedSource}},
     presentation::{self, Presentation},
     preview::PreviewOptions,
 };
@@ -21,7 +21,7 @@ pub(crate) struct Document {
     tables: BTreeMap<usize, Rc<Table>>,
     images: BTreeMap<String, Vec<usize>>,
     image_lines: BTreeMap<usize, ImageLine>,
-    generated: BTreeMap<usize, GeneratedLine>,
+    generated: GeneratedIndex,
     #[cfg(test)]
     replacement_parses: (usize, usize),
 }
@@ -46,22 +46,11 @@ impl Document {
         let mut first = 0;
         while first < scan.lines.len() {
             let mut end = first + 1;
-            use LineKind::{
-                Code, FenceDelimiter, MathBlockContent, MathDelimiter, TableDelimiterRow, TableRow,
-            };
             let opening = &scan.lines[first].kind;
             while let Some(line) = scan.lines.get(end) {
-                match (opening, &line.kind) {
-                    (FenceDelimiter { .. }, Code { .. })
-                    | (MathDelimiter, MathBlockContent)
-                    | (TableRow | TableDelimiterRow, TableRow | TableDelimiterRow) => end += 1,
-                    (FenceDelimiter { .. }, FenceDelimiter { .. })
-                    | (MathDelimiter, MathDelimiter) => {
-                        end += 1;
-                        break;
-                    }
-                    _ => break,
-                }
+                let Some(closes) = elements::block_member(opening, &line.kind) else { break; };
+                end += 1;
+                if closes { break; }
             }
             block_runs.extend(std::iter::repeat_n(first..end, end - first));
             first = end;
@@ -85,7 +74,7 @@ impl Document {
             tables: BTreeMap::new(),
             images: BTreeMap::new(),
             image_lines: BTreeMap::new(),
-            generated: BTreeMap::new(),
+            generated: GeneratedIndex::default(),
             #[cfg(test)]
             replacement_parses: (0, 0),
         }
@@ -95,6 +84,9 @@ impl Document {
         let mut next = Self::scan(text);
         next.images = std::mem::take(&mut self.images);
         next.image_lines = std::mem::take(&mut self.image_lines);
+        next.generated = std::mem::take(&mut self.generated);
+        let mut removed = Vec::new();
+        let mut dirty_generated = Vec::new();
         let mut old_lines: Vec<_> = (0..self.line_count()).map(Some).collect();
         for edit in edits {
             old_lines.splice(
@@ -106,6 +98,25 @@ impl Document {
             } else {
                 usize::MAX
             };
+            dirty_generated.retain_mut(|index| {
+                if *index >= edit.old_lines.end {
+                    *index = *index - edit.old_lines.end + edit.new_lines.end;
+                    true
+                } else { *index < edit.old_lines.start }
+            });
+            let affected_blocks: Vec<_> = next.generated.blocks.range(edit.old_lines.start..end).map(|(&start, _)| start).collect();
+            let mut shifted = Vec::new();
+            for start in affected_blocks {
+                let (len, block) = next.generated.remove(start).unwrap();
+                if start >= edit.old_lines.end {
+                    shifted.push((start - edit.old_lines.end + edit.new_lines.end, len, block));
+                } else {
+                    let tail = (start + len).saturating_sub(edit.old_lines.end);
+                    dirty_generated.extend(edit.new_lines.end..edit.new_lines.end + tail);
+                    removed.push(block);
+                }
+            }
+            for (start, len, block) in shifted { next.generated.insert(start, len, block); }
             let affected: Vec<_> = next
                 .image_lines
                 .range(edit.old_lines.start..end)
@@ -125,7 +136,9 @@ impl Document {
                 next.insert_image_line(index, image);
             }
         }
-        let table_lines = next.replacements(Some(self), &old_lines);
+        let mut table_lines = next.replacements(Some(self), &old_lines);
+        table_lines.extend(dirty_generated.into_iter().filter(|&index| index < next.line_count()));
+        next.generated.remove_unused(removed);
         let changed = if edits
             .iter()
             .any(|edit| edit.old_lines.len() != edit.new_lines.len())
@@ -231,37 +244,43 @@ impl Document {
                 .eq((old..old + run.len()).map(Some))
             && previous.signature[old..old + run.len()] == self.signature[run.clone()]
         {
-            self.generated.extend(
-                previous
-                    .generated
-                    .range(old..old + run.len())
-                    .map(|(&index, line)| (run.start + index - old, line.clone())),
-            );
             return;
         }
-        self.generated.extend(
-            elements::generated_lines(&self.text, &self.scan.lines[run.clone()])
-                .into_iter()
-                .map(|(index, line)| (run.start + index, line)),
-        );
-        if let Some(previous) = previous {
-            changed.extend(run.filter(|&index| {
-                let old = aligned[index].and_then(|line| previous.generated.get(&line));
-                self.generated.get(&index) != old
-            }));
+        let stale: Vec<_> = self.generated.blocks.range(run.clone()).map(|(&start, _)| start).collect();
+        let removed: Vec<_> = stale.into_iter().filter_map(|start| {
+            let (len, block) = self.generated.remove(start)?;
+            changed.extend(start..(start + len).min(self.line_count()));
+            Some(block)
+        }).collect();
+        if let Some(block) = elements::generated_block(&self.text, &self.scan.lines[run.clone()]) {
+            self.generated.insert(run.start, run.len(), block);
+            changed.extend(run);
         }
+        self.generated.remove_unused(removed);
     }
 
     pub fn generated_fallback(&self, index: usize) -> bool {
         elements::raw_generated_fallback(&self.text, &self.scan.lines[index])
     }
 
-    pub fn generated(&self, index: usize) -> Option<&GeneratedLine> {
-        self.generated.get(&index)
+    pub fn generated(&self, index: usize) -> Option<(usize, &GeneratedLine)> {
+        let start = self.block_runs[index].start;
+        self.generated.blocks.get(&start).map(|(_, block)| (index - start, block))
     }
 
-    pub fn generated_lines(&self) -> impl Iterator<Item = (usize, &GeneratedLine)> {
-        self.generated.iter().map(|(&index, line)| (index, line))
+    pub fn generated_blocks(&self, rows: Range<usize>) -> impl Iterator<Item = (Range<usize>, &GeneratedLine)> {
+        let start = self.block_runs.get(rows.start).map_or(rows.start, |run| run.start);
+        self.generated.blocks.range(start..rows.end).map(|(&start, (len, block))| (start..start + len, block))
+    }
+
+    pub fn clear_generated_keys(&mut self) { self.generated.clear_keys(); }
+
+    pub fn generated_key(&self, recipe: &GeneratedSource, build: impl FnOnce() -> GeneratedKey) -> GeneratedKey {
+        self.generated.key(recipe, build)
+    }
+
+    pub fn generated_owners(&self, key: &GeneratedKey) -> impl Iterator<Item = Range<usize>> {
+        self.generated.owners(key).map(|start| self.block_runs[start].clone())
     }
 
     fn remove_image_line(&mut self, reference: &str, index: usize) {

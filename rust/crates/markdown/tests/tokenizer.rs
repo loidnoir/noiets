@@ -457,6 +457,19 @@ fn currency_is_not_math() {
 }
 
 #[test]
+fn style_closers_skip_link_destinations_but_not_labels() {
+    for (source, label, destination) in [
+        ("*see [__x__](a*b) tail*", "[__x__]", "a*b"),
+        ("*see ![__x__](a(b*c)) tail*", "![__x__]", "a(b*c)"),
+    ] {
+        let content = format!("see {label}({destination}) tail");
+        assert_eq!(first(source, TokenKind::Italic), Some(content.as_str()));
+        assert_eq!(first(source, TokenKind::Underline), Some("x"));
+        assert_eq!(first(source, TokenKind::LinkUrl), Some(destination));
+    }
+}
+
+#[test]
 fn style_closers_skip_opaque_inline_spans() {
     use TokenKind::*;
     for (source, style, contents, opaque, inside) in [

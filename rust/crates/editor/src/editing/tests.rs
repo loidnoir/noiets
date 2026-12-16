@@ -131,6 +131,18 @@ fn smart_return_key_finishes_ime_before_continuing(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |editor, _| editor.text()), "- 猫\n- ");
 }
 
+#[test]
+fn smart_return_accepts_a_candidate_that_joins_the_previous_grapheme() {
+    let mut core = EditorCore::new("a");
+    core.replace_and_mark(Some(1..1), "\u{301}", Some(0..2));
+    assert_eq!(core.marked_range(), Some(1..3));
+    assert_eq!(core.selection().range(), 0..3);
+    newline(&mut core, &LayoutCache::default());
+    assert_eq!(core.selection().range(), 3..3);
+    core.insert("b");
+    assert_eq!(core.buffer().text(), "a\u{301}b");
+}
+
 #[gpui::test]
 fn smart_return_commits_a_selected_ime_candidate(cx: &mut TestAppContext) {
     cx.update(init);

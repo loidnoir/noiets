@@ -21,31 +21,24 @@ pub(crate) enum Generator {
     Mermaid,
 }
 
-pub(crate) fn generated_lines(text: &str, lines: &[markdown::Line]) -> Vec<(usize, GeneratedLine)> {
-    if let [line] = lines {
-        return math::inline_or_single(text, line)
-            .into_iter()
-            .map(|line| (0, line))
-            .collect();
+pub(crate) fn block_member(opening: &LineKind, next: &LineKind) -> Option<bool> {
+    use LineKind::*;
+    match (opening, next) {
+        (FenceDelimiter { .. }, Code { .. }) | (MathDelimiter, MathBlockContent)
+        | (TableRow | TableDelimiterRow, TableRow | TableDelimiterRow) => Some(false),
+        (FenceDelimiter { .. }, FenceDelimiter { .. }) | (MathDelimiter, MathDelimiter) => Some(true),
+        _ => None,
     }
-    if let Some((recipe, draws_at)) = math::display_block(text, lines)
-        .map(|recipe| (recipe, 1))
-        .or_else(|| mermaid::source(text, lines).map(|recipe| (recipe, 0)))
-    {
-        return (0..lines.len())
-            .map(|index| {
-                (
-                    index,
-                    GeneratedLine::Display {
-                        recipe: recipe.clone(),
-                        draws: index == draws_at,
-                    },
-                )
-            })
-            .collect();
-    }
-    Vec::new()
 }
+
+pub(crate) fn generated_block(text: &str, lines: &[markdown::Line]) -> Option<GeneratedLine> {
+    math::display_block(text, lines)
+        .or_else(|| mermaid::source(text, lines).map(|recipe| GeneratedLine::Display { recipe, owner: 0 }))
+        .or_else(|| match lines { [line] => math::inline_or_single(text, line), _ => None })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ElementInk { Math }
 
 pub(crate) fn generated_code(kind: &LineKind) -> bool {
     mermaid::is_opening(kind)
@@ -64,7 +57,7 @@ pub(crate) fn ink_colour(
         Ink::Text => palette.editor_text,
         Ink::Muted => palette.muted,
         Ink::Accent => palette.primary,
-        Ink::Math => math::colour(palette),
+        Ink::Element(ElementInk::Math) => math::colour(palette),
         Ink::Syntax(kind) => syntax::colour(kind, palette),
     }
 }
@@ -74,10 +67,11 @@ pub(crate) fn generated_key(
     theme: &crate::EditorTheme,
     palette: crate::EditorPalette,
     scale: f32,
+    width: Pixels,
 ) -> GeneratedKey {
     match source.producer {
         Generator::Math(style) => math::key(source, style, theme, palette, scale),
-        Generator::Mermaid => mermaid::key(source, theme, palette, scale),
+        Generator::Mermaid => mermaid::key(source, theme, palette, scale, width),
     }
 }
 
@@ -85,7 +79,7 @@ pub(crate) fn render_generated(
     key: &GeneratedKey,
     svg: &gpui::SvgRenderer,
 ) -> Option<GeneratedImage> {
-    match key.producer {
+    match key.recipe.producer {
         Generator::Math(_) => math::render::render(key, svg).ok(),
         Generator::Mermaid => mermaid::render::render(key),
     }
@@ -93,23 +87,27 @@ pub(crate) fn render_generated(
 
 pub(crate) fn generated_display(
     line: &GeneratedLine,
+    row: usize,
     width: Pixels,
     style: &crate::layout::LayoutStyle<'_>,
+    mut key_for: impl FnMut(&GeneratedSource) -> GeneratedKey,
 ) -> Option<crate::layout::Replacement> {
-    let GeneratedLine::Display { recipe, draws } = line else {
-        return None;
+    let (recipe, draws) = match line {
+        GeneratedLine::Display { recipe, owner } => (recipe, *owner == row),
+        GeneratedLine::Empty => return Some(math::padding()),
+        GeneratedLine::Inline(_) => return None,
     };
-    let key = generated_key(recipe, style.theme, style.palette, style.scale);
-    let image = style.images.generated(&key)?;
-    match key.producer {
-        Generator::Math(_) => Some(math::display(*draws, image, style.theme.math)),
-        Generator::Mermaid => Some(mermaid::display(*draws, image, width, style.theme.mermaid)),
+    let image = style.images.generated(&key_for(recipe))?;
+    match recipe.producer {
+        Generator::Math(_) => Some(math::display(draws, image, style.theme.math)),
+        Generator::Mermaid => Some(mermaid::display(draws, image, width, style.theme.mermaid, style.palette)),
     }
 }
 
 pub(crate) fn generated_inline(
     line: &GeneratedLine,
     style: &crate::layout::LayoutStyle<'_>,
+    mut key_for: impl FnMut(&GeneratedSource) -> GeneratedKey,
 ) -> Vec<crate::shaped::InlineBox> {
     let GeneratedLine::Inline(spans) = line else {
         return Vec::new();
@@ -117,9 +115,8 @@ pub(crate) fn generated_inline(
     spans
         .iter()
         .filter_map(|span| {
-            let key = generated_key(&span.recipe, style.theme, style.palette, style.scale);
-            let image = style.images.generated(&key)?;
-            match key.producer {
+            let image = style.images.generated(&key_for(&span.recipe))?;
+            match span.recipe.producer {
                 Generator::Math(_) => Some(math::inline(span, image, style.theme.math)),
                 Generator::Mermaid => None,
             }

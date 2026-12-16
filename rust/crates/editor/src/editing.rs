@@ -81,10 +81,17 @@ fn return_edit(source: &str, row: &Line, caret: usize) -> ReturnEdit {
 pub(crate) fn newline(core: &mut EditorCore, layout: &LayoutCache) {
     if let Some(marked) = core.marked_range() {
         let selection = core.selection().range();
-        if !selection.is_empty() && marked.start <= selection.start && selection.end <= marked.end {
+        let buffer = core.buffer();
+        let start = buffer.clip(marked.start);
+        let end = if buffer.clip(marked.end) == marked.end {
+            marked.end
+        } else {
+            buffer.next_grapheme_boundary(marked.end)
+        };
+        if !selection.is_empty() && start <= selection.start && selection.end <= end {
             core.set_ime_selection(Selection {
-                anchor: marked.end,
-                head: marked.end,
+                anchor: end,
+                head: end,
             });
         }
         core.unmark();

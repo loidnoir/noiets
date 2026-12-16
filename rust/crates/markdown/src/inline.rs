@@ -190,23 +190,29 @@ impl Context<'_> {
         None
     }
 
+    fn link_destination(&self, label: usize) -> Option<Range<usize>> {
+        let close = self.balanced_close(label, '[', ']')?;
+        if self.at(close + 1) != Some('(') {
+            return None;
+        }
+        Some(close..self.balanced_close(close + 2, '(', ')')? + 1)
+    }
+
     fn markdown_link(&mut self, i: usize, image: bool) -> Option<usize> {
         if image && (!self.text[i..].starts_with("![") || self.text[i..].starts_with("![[")) {
             return None;
         }
         let text_start = i + 1 + usize::from(image);
-        let close_bracket = self.balanced_close(text_start, '[', ']')?;
-        if self.at(close_bracket + 1) != Some('(') {
-            return None;
-        }
+        let destination = self.link_destination(text_start)?;
+        let close_bracket = destination.start;
         let url_start = close_bracket + 2;
-        let close_paren = self.balanced_close(url_start, '(', ')')?;
+        let close_paren = destination.end - 1;
         self.emit(TokenKind::LinkBracket, i..text_start);
         self.emit(TokenKind::LinkText, text_start..close_bracket);
         self.emit(TokenKind::LinkBracket, close_bracket..url_start);
         self.emit(TokenKind::LinkUrl, url_start..close_paren);
         self.emit(TokenKind::LinkBracket, close_paren..close_paren + 1);
-        self.reserved.push(close_bracket..close_paren + 1);
+        self.reserved.push(destination);
         Some(text_start)
     }
 
@@ -266,8 +272,15 @@ impl Context<'_> {
         };
         let mut j = from;
         let mut url_suffix = None;
+        let mut destinations = Vec::<Range<usize>>::new();
         while let Some(c) = self.at(j) {
-            if let Some(end) = self.reserved_end(j) {
+            destinations.retain(|range| range.end > j);
+            if let Some(end) = self.reserved_end(j).or_else(|| {
+                destinations
+                    .iter()
+                    .find(|range| range.contains(&j))
+                    .map(|range| range.end)
+            }) {
                 j = end;
                 continue;
             }
@@ -283,7 +296,13 @@ impl Context<'_> {
                 '$' => self
                     .math_content(j)
                     .map(|(range, _)| range.end + range.start - j),
-                '[' => self.wiki_content(j).map(|(close, _)| close + 2),
+                '[' => self
+                    .wiki_content(j)
+                    .map(|(close, _)| close + 2)
+                    .or_else(|| {
+                        destinations.extend(self.link_destination(j + 1));
+                        None
+                    }),
                 'h' => self.autolink_end(j).inspect(|&end| {
                     let run = self.text[j..end]
                         .bytes()
