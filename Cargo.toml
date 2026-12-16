@@ -1,0 +1,34 @@
+[package]
+name = "noiets"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+members = ["crates/noiets-core", "crates/noiets-editor", "crates/noiets-history", "crates/noiets-store"]
+resolver = "3"
+
+[workspace.dependencies]
+gpui = { git = "https://github.com/zed-industries/zed", rev = "f5644237bcfa1fae4e6f76734db22492127e78bd", default-features = false, features = ["font-kit"] }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "f5644237bcfa1fae4e6f76734db22492127e78bd", default-features = false, features = ["font-kit"] }
+
+[dependencies]
+dirs = "6"
+jiff = "0.2"
+percent-encoding = "2"
+unicode-segmentation = "1"
+url = "2"
+noiets-store = { path = "crates/noiets-store" }
+gpui.workspace = true
+gpui_platform.workspace = true
+noiets-core = { path = "crates/noiets-core" }
+noiets-editor = { path = "crates/noiets-editor" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+tempfile = "3"
+
+[[test]]
+name = "sidebar"
+harness = false

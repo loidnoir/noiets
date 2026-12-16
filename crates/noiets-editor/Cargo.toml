@@ -1,0 +1,39 @@
+[package]
+name = "noiets-editor"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui.workspace = true
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
+noiets-core = { path = "../noiets-core" }
+noiets-history = { path = "../noiets-history" }
+unicode-segmentation = "1"
+unicode-width = "0.2"
+pulldown-cmark = { version = "0.13", default-features = false }
+syntect = { version = "5.3", default-features = false }
+two-face = "0.5.3"
+ab_glyph = "0.2"
+ratex-font = "=0.1.16"
+ratex-font-loader = { version = "=0.1.16", features = ["embed-fonts"] }
+ratex-layout = { version = "=0.1.16", default-features = false }
+ratex-lexer = "=0.1.16"
+ratex-parser = { version = "=0.1.16", default-features = false }
+ratex-svg = { version = "=0.1.16", features = ["standalone", "embed-fonts"] }
+ratex-types = "=0.1.16"
+
+[target.'cfg(any(target_vendor = "apple", target_os = "linux"))'.dependencies]
+rustix = { version = "1", features = ["fs"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+gpui_platform = { workspace = true, features = ["test-support"] }
+
+[[test]]
+name = "writing_surface"
+path = "tests/writing_surface.rs"
+harness = false

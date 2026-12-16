@@ -1,0 +1,23 @@
+[package]
+name = "noiets-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+dirs = "6"
+jiff = "0.2"
+noiets-history = { path = "../noiets-history" }
+noiets-store = { path = "../noiets-store" }
+pulldown-cmark = { version = "0.13", default-features = false }
+rusqlite = { version = "0.43", features = ["bundled"] }
+tempfile = "3"
+yaml-edit = "0.3.6"
+
+[target.'cfg(unix)'.dependencies]
+xattr = "1.7"
+
+[target.'cfg(any(target_vendor = "apple", target_os = "linux"))'.dependencies]
+percent-encoding = "2"
+rustix = { version = "1", features = ["fs"] }
+unicode-normalization = "0.1"
