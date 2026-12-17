@@ -21,6 +21,7 @@ pub(super) enum Command {
     Reveal,
     Docs,
     Save,
+    ExportPdf,
     TrashNote,
     Restore,
     ToggleVim,
@@ -40,6 +41,7 @@ impl Command {
             Self::Reveal => "Reveal in Finder",
             Self::Docs => "Open Docs",
             Self::Save => "Save Note",
+            Self::ExportPdf => "Export as PDF…",
             Self::OpenTrash => "Open Trash",
             Self::TrashNote => "Move to trash",
             Self::Restore => "Restore from Trash",
@@ -122,6 +124,8 @@ impl WritingWindow {
             note.then_some(Command::Reveal),
             Some(Command::Docs),
             note.then_some(Command::Save),
+            #[cfg(target_os = "macos")]
+            (note && self.pdf_export.is_none()).then_some(Command::ExportPdf),
             (sidebar && note).then_some(Command::TrashNote),
             preview.then_some(Command::Restore),
             Some(Command::ToggleVim),
@@ -442,6 +446,10 @@ impl WritingWindow {
             }
             Command::Docs => docs::open(cx),
             Command::Save => self.save_active(window, cx),
+            Command::ExportPdf => {
+                #[cfg(target_os = "macos")]
+                self.export_pdf(window, cx);
+            }
             Command::Sidebar => self.toggle_sidebar(window, cx),
             Command::OpenTrash => self.open_trash(window, cx),
             Command::TrashNote => {

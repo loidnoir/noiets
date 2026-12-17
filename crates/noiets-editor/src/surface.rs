@@ -18,7 +18,7 @@ use crate::{
 };
 
 mod code_slide;
-mod formula;
+pub(crate) mod formula;
 mod grid;
 mod gutter;
 mod header;

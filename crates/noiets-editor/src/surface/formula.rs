@@ -21,13 +21,13 @@ const MAX_EDGE: f32 = 8192.;
 const MAX_DEVICE_PIXELS: f32 = 2_097_152.;
 
 #[derive(Clone)]
-pub(super) struct Formula {
+pub(crate) struct Formula {
     pub image: Arc<RenderImage>,
     pub size: Size<Pixels>,
     pub baseline: Pixels,
 }
 
-pub(super) fn render(
+pub(crate) fn render(
     source: &str,
     display: bool,
     font_size: Pixels,

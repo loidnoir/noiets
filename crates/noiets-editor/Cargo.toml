@@ -11,7 +11,8 @@ noiets-core = { path = "../noiets-core" }
 noiets-history = { path = "../noiets-history" }
 unicode-segmentation = "1"
 unicode-width = "0.2"
-pulldown-cmark = { version = "0.13", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+base64 = "0.22.1"
 syntect = { version = "5.3", default-features = false }
 two-face = "0.5.3"
 ab_glyph = "0.2"

@@ -1,5 +1,6 @@
 mod editor;
 mod input;
+mod print;
 mod raster;
 mod source;
 mod surface;
@@ -7,6 +8,7 @@ mod table;
 pub mod theme;
 
 pub use editor::Editor;
+pub use print::PrintDocument;
 pub use surface::MarkdownPreview;
 
 pub enum VimEvent {

@@ -1015,7 +1015,7 @@ fn cover(lines: &[SourceLine], bytes: &Range<usize>) -> Range<usize> {
     line_index(lines, bytes.start)..lines.partition_point(|line| line.range.start < bytes.end)
 }
 
-fn has_rule_underline(heading: &str) -> bool {
+pub(crate) fn has_rule_underline(heading: &str) -> bool {
     heading.ends_with("---") && heading.contains('\n')
 }
 

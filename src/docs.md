@@ -17,6 +17,8 @@ Select Search to search the vault, or a folder to filter its own notes. Combine 
 
 Click Document header to edit YAML. Move out of it to fold it again. Click a checkbox to toggle a task. Move the caret into a quote, link, code block, table or formula to edit its Markdown. ⌥-click a link to edit it instead of following it.
 
+Choose File → Export as PDF… (⌥⇧⌘E) to export the current draft on white A4 pages without saving the note. The PDF omits the YAML header and uses only local images.
+
 ## Vim
 
 Use Toggle Vim in the command palette to switch between native typing and Vim. In Normal mode press i to insert, Escape to return, v to select, u to undo and Ctrl-R to redo. Press : to see row numbers and type a number followed by Return to jump. Use / to search, n for the next match, and :w to save.

@@ -16,6 +16,8 @@ mod commands;
 mod creation;
 mod links;
 mod open_vault;
+#[cfg(target_os = "macos")]
+mod pdf;
 mod sidebar;
 mod sidebar_resize;
 mod transparency;
@@ -32,6 +34,7 @@ actions!(
         Commands,
         QuickOpen,
         OpenVault,
+        ExportPdf,
         AddNote,
         AddFolder,
         RevealNote,
@@ -51,6 +54,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-p", Commands, None),
         KeyBinding::new("cmd-o", QuickOpen, None),
         KeyBinding::new("ctrl-cmd-o", OpenVault, None),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-alt-shift-e", ExportPdf, None),
         KeyBinding::new("cmd-n", AddNote, None),
         KeyBinding::new("cmd-shift-n", AddFolder, None),
         KeyBinding::new("cmd-alt-r", RevealNote, None),
@@ -66,6 +71,7 @@ pub struct WritingWindow {
     drag_title: bool,
     prompting: bool,
     vault_load: Option<Task<()>>,
+    pdf_export: Option<Task<()>>,
     sidebar: Option<Sidebar>,
     sidebar_widths: SidebarWidths,
     commands: Option<Panel>,
@@ -182,6 +188,7 @@ impl WritingWindow {
             drag_title: false,
             prompting: false,
             vault_load: None,
+            pdf_export: None,
             sidebar,
             sidebar_widths: SidebarWidths::default(),
             commands: None,
@@ -290,6 +297,7 @@ impl Render for WritingWindow {
             .as_ref()
             .and_then(|bar| bar.trash_view(palette, vim, blurred, window, cx));
         let previewing = preview.is_some();
+        let has_note = !previewing && self.editor.read(cx).vault().current_path().is_some();
         let viewport = window.viewport_size().width;
         let fraction = self
             .sidebar
@@ -314,7 +322,11 @@ impl Render for WritingWindow {
             .as_ref()
             .filter(|bar| bar.visible || fraction > 0.);
         let settled = sidebar.is_some_and(|bar| bar.visible && fraction == 1.);
-        let status = self.vim_status(window, cx);
+        let status = if self.pdf_export.is_some() {
+            Some("Exporting PDF…".to_owned())
+        } else {
+            self.vim_status(window, cx)
+        };
         let editor = div()
             .flex_1()
             .min_w_0()
@@ -338,7 +350,7 @@ impl Render for WritingWindow {
             .relative()
             .child(if let Some(preview) = preview {
                 preview.w(column).self_center()
-            } else if self.editor.read(cx).vault().current_path().is_some() {
+            } else if has_note {
                 div()
                     .flex_1()
                     .min_h_0()
@@ -405,6 +417,14 @@ impl Render for WritingWindow {
             .on_action(cx.listener(|this, _: &Commands, w, cx| this.toggle_commands(false, w, cx)))
             .on_action(cx.listener(|this, _: &QuickOpen, w, cx| this.toggle_commands(true, w, cx)))
             .on_action(cx.listener(WritingWindow::open_vault))
+            .when(
+                cfg!(target_os = "macos") && has_note && self.pdf_export.is_none(),
+                |row| {
+                    row.on_action(cx.listener(|this, _: &ExportPdf, w, cx| {
+                        this.run_command(Command::ExportPdf, w, cx)
+                    }))
+                },
+            )
             .on_action(
                 cx.listener(|this, _: &AddNote, w, cx| this.run_command(Command::Note, w, cx)),
             )
@@ -470,7 +490,11 @@ impl Render for WritingWindow {
 fn set_menus(cx: &mut App) {
     cx.set_menus([
         Menu::new("Noiets").items([MenuItem::action("Quit Noiets", Quit)]),
-        Menu::new("File").items([MenuItem::action("Open Vault…", OpenVault)]),
+        Menu::new("File").items([
+            MenuItem::action("Open Vault…", OpenVault),
+            #[cfg(target_os = "macos")]
+            MenuItem::action(Command::ExportPdf.label(), ExportPdf),
+        ]),
     ]);
 }
 

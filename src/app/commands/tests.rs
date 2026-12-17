@@ -98,6 +98,90 @@ fn panel_order_selection_aliases_cancel_and_shortcuts() -> io::Result<()> {
 }
 
 #[test]
+fn pdf_menu_shortcut_and_palette_protect_the_active_draft() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let dir = root.path().join("Work");
+    fs::create_dir(&dir)?;
+    let note = dir.join("Day.one.md");
+    fs::write(&note, "Saved")?;
+    let mut vault = Vault::with_cache(root.path(), state.path())?;
+    vault.open_note("Work/Day.one.md")?;
+    vault.edit("Draft")?;
+    let mut app = TestApp::new();
+    app.update(super::super::bind_keys);
+    app.update(super::super::set_menus);
+    let mut shell = app.open_window(|w, cx| {
+        WritingWindow::with_layouts(
+            vault,
+            "Day.one".into(),
+            |_| Ok(LayoutStore::new(state.path())),
+            w,
+            cx,
+        )
+    });
+    let before = shell.read(|s, cx| s.editor.read(cx).draft_state());
+    shell.simulate_keystroke("cmd-alt-shift-e");
+    assert!(app.did_prompt_for_new_path());
+    app.simulate_new_path_selection(|directory| {
+        assert_eq!(directory, dir.canonicalize().unwrap());
+        None
+    });
+    app.run_until_parked();
+    assert!(!app.has_pending_prompt());
+    let output = dir.join("Day.one.pdf");
+    assert!(!output.exists());
+    shell.simulate_keystroke("cmd-alt-shift-e");
+    app.simulate_new_path_selection(|_| Some(output.clone()));
+    fs::write(&output, "New arrival")?;
+    app.run_until_parked();
+    assert!(app.has_pending_prompt());
+    app.simulate_prompt_answer("Cancel");
+    app.run_until_parked();
+    assert_eq!(fs::read(output)?, b"New arrival");
+    shell.simulate_keystrokes("cmd-p p d f enter");
+    assert!(app.did_prompt_for_new_path());
+    app.simulate_new_path_selection(|_| Some(note.clone()));
+    app.run_until_parked();
+    assert!(app.has_pending_prompt());
+    app.simulate_prompt_answer("OK");
+    app.run_until_parked();
+    shell.update(|_, w, cx| {
+        let menu = cx
+            .get_menus()
+            .unwrap()
+            .into_iter()
+            .find(|menu| menu.name == "File")
+            .unwrap();
+        let action = menu
+            .items
+            .into_iter()
+            .find_map(|item| match item {
+                gpui::OwnedMenuItem::Action {
+                    name,
+                    action,
+                    disabled: false,
+                    ..
+                } if name == "Export as PDF…" => Some(action),
+                _ => None,
+            })
+            .unwrap();
+        w.dispatch_action(action, cx);
+    });
+    app.run_until_parked();
+    assert!(app.did_prompt_for_new_path());
+    app.simulate_new_path_selection(|_| None);
+    app.run_until_parked();
+    shell.read(|s, cx| {
+        assert!(!s.prompting);
+        assert!(s.commands.is_none());
+        assert!(s.editor.read(cx).draft_state() == before);
+    });
+    assert_eq!(fs::read_to_string(note)?, "Saved");
+    Ok(())
+}
+
+#[test]
 fn quick_open_matches_folder_paths_and_opens_the_chosen_note() -> io::Result<()> {
     let root = tempfile::tempdir()?;
     let state = tempfile::tempdir()?;
@@ -197,7 +281,10 @@ fn move_to_trash_only_targets_the_open_note() -> io::Result<()> {
     app.run_until_parked();
     assert!(folder.is_dir());
     assert!(!folder.join("Note.md").exists());
-    shell.simulate_keystrokes("cmd-p m o v e");
+    shell.simulate_keystrokes("cmd-alt-shift-e cmd-p p d f");
+    assert!(!app.did_prompt_for_new_path());
+    assert!(shell.read(|s, _| s.commands.as_ref().unwrap().rows.is_empty()));
+    shell.simulate_keystrokes("escape cmd-p m o v e");
     assert!(shell.read(|s, _| s.commands.as_ref().unwrap().rows.is_empty()));
     Ok(())
 }

@@ -24,11 +24,25 @@ gpui_platform.workspace = true
 noiets-core = { path = "crates/noiets-core" }
 noiets-editor = { path = "crates/noiets-editor" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+async-channel = "2"
+block2 = "0.6.2"
+objc2 = "0.6.5"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSAppearance", "NSPrintInfo", "NSPrintOperation", "NSView", "NSWindow"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSValue", "NSRunLoop", "NSString", "NSThread", "NSTimer", "NSURL", "block2"] }
+objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWebpagePreferences"] }
+rustix = { version = "1", features = ["fs"] }
+tempfile = "3"
+
 [target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-pdf-kit = { version = "0.3.2", default-features = false, features = ["std", "PDFDocument", "PDFPage"] }
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["test-support"] }
-tempfile = "3"
 
 [[test]]
 name = "sidebar"
+harness = false
+
+[[test]]
+name = "pdf"
 harness = false
