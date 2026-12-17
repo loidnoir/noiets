@@ -62,8 +62,8 @@ cmp "$sparkle/LICENSE" "$resources/Sparkle-LICENSE.txt"
 cmp "$repo/assets/fonts/Libron-OFL.txt" "$resources/Libron-OFL.txt"
 [[ -x "$app/Contents/MacOS/Noiets" ]]
 expect_universal() {
-    xcrun lipo -verify_arch arm64 "$1"
-    xcrun lipo -verify_arch x86_64 "$1"
+    xcrun lipo "$1" -verify_arch arm64
+    xcrun lipo "$1" -verify_arch x86_64
 }
 expect_universal "$app/Contents/MacOS/Noiets"
 framework="$app/Contents/Frameworks/Sparkle.framework"

@@ -100,7 +100,7 @@ jobs:
           set -eo pipefail
           dmg="dist/Noiets-${GITHUB_REF_NAME#v}.dmg"
           notes='Universal macOS 14+ build (Apple silicon and Intel). Sparkle-signed update. This app is ad-hoc signed, not Apple-notarized.'
-          if [[ "$GITHUB_REF_NAME" == v0.2.0 ]]; then
+          if [[ "$GITHUB_REF_NAME" == v0.2.1 ]]; then
             notes="Noiets is now a Rust/GPUI app with native Vim editing, Markdown previews, local images, tables, math and PDF export. Save your work before updating. Choose File → Open Vault… to reopen your notes; Swift settings and saved views are not imported. $notes"
           fi
           gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Noiets ${GITHUB_REF_NAME#v}" \

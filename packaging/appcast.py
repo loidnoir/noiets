@@ -42,7 +42,7 @@ def appcast(tag, dmg, signature):
     xml.SubElement(item, "sparkle:version").text = version
     xml.SubElement(item, "sparkle:shortVersionString").text = version
     xml.SubElement(item, "sparkle:minimumSystemVersion").text = "14.0"
-    if version == "0.2.0":
+    if version == "0.2.1":
         xml.SubElement(item, "description").text = (
             "Noiets now uses Rust and GPUI. Save your work before updating. "
             "On first launch, choose File → Open Vault… to reopen your notes. "

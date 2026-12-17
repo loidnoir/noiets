@@ -3064,7 +3064,7 @@ dependencies = [
 
 [[package]]
 name = "noiets"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "async-channel",
  "block2 0.6.2",
