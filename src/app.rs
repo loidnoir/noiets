@@ -21,6 +21,8 @@ mod pdf;
 mod sidebar;
 mod sidebar_resize;
 mod transparency;
+#[cfg(target_os = "macos")]
+mod updates;
 mod vim;
 use commands::{Command, Panel};
 use sidebar::Sidebar;
@@ -43,6 +45,9 @@ actions!(
         SaveActive
     ]
 );
+
+#[cfg(target_os = "macos")]
+actions!(noiets, [CheckForUpdates]);
 
 pub fn bind_keys(cx: &mut App) {
     Editor::bind_keys(cx);
@@ -72,6 +77,8 @@ pub struct WritingWindow {
     prompting: bool,
     vault_load: Option<Task<()>>,
     pdf_export: Option<Task<()>>,
+    #[cfg(target_os = "macos")]
+    update_status: Option<(&'static str, Task<()>)>,
     sidebar: Option<Sidebar>,
     sidebar_widths: SidebarWidths,
     commands: Option<Panel>,
@@ -189,6 +196,8 @@ impl WritingWindow {
             prompting: false,
             vault_load: None,
             pdf_export: None,
+            #[cfg(target_os = "macos")]
+            update_status: None,
             sidebar,
             sidebar_widths: SidebarWidths::default(),
             commands: None,
@@ -327,6 +336,12 @@ impl Render for WritingWindow {
         } else {
             self.vim_status(window, cx)
         };
+        #[cfg(target_os = "macos")]
+        let status = self
+            .update_status
+            .as_ref()
+            .map(|(text, _)| (*text).to_owned())
+            .or(status);
         let editor = div()
             .flex_1()
             .min_w_0()
@@ -489,7 +504,13 @@ impl Render for WritingWindow {
 
 fn set_menus(cx: &mut App) {
     cx.set_menus([
-        Menu::new("Noiets").items([MenuItem::action("Quit Noiets", Quit)]),
+        Menu::new("Noiets").items([
+            #[cfg(target_os = "macos")]
+            MenuItem::action("Check for Updates…", CheckForUpdates),
+            #[cfg(target_os = "macos")]
+            MenuItem::separator(),
+            MenuItem::action("Quit Noiets", Quit),
+        ]),
         Menu::new("File").items([
             MenuItem::action("Open Vault…", OpenVault),
             #[cfg(target_os = "macos")]
@@ -534,6 +555,8 @@ pub fn run() -> io::Result<()> {
         }
     };
     let title = open_vault::initial_title(&vault);
+    #[cfg(target_os = "macos")]
+    let updater = updates::prepare();
     gpui_platform::application().run(move |cx| {
         if let Err(err) = theme::register_fonts(cx) {
             eprintln!("Could not register Libron: {err}");
@@ -561,11 +584,16 @@ pub fn run() -> io::Result<()> {
             },
             move |window, cx| cx.new(|cx| WritingWindow::new(vault, title, window, cx)),
         );
-        if let Err(error) = opened {
-            eprintln!("Cannot open Noiets: {error}");
-            std::process::exit(1);
-        } else {
-            cx.activate(true);
+        match opened {
+            Err(error) => {
+                eprintln!("Cannot open Noiets: {error}");
+                std::process::exit(1);
+            }
+            Ok(_window) => {
+                #[cfg(target_os = "macos")]
+                updates::register(updater, _window, cx);
+                cx.activate(true);
+            }
         }
     });
     Ok(())

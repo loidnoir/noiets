@@ -1,6 +1,6 @@
 [package]
 name = "noiets"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
@@ -29,7 +29,7 @@ async-channel = "2"
 block2 = "0.6.2"
 objc2 = "0.6.5"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSAppearance", "NSPrintInfo", "NSPrintOperation", "NSView", "NSWindow"] }
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSValue", "NSRunLoop", "NSString", "NSThread", "NSTimer", "NSURL", "block2"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSDate", "NSDictionary", "NSError", "NSGeometry", "NSValue", "NSRunLoop", "NSString", "NSThread", "NSTimer", "NSURL", "block2"] }
 objc2-web-kit = { version = "0.3.2", default-features = false, features = ["std", "block2", "objc2-app-kit", "objc2-core-foundation", "WKContentWorld", "WKFrameInfo", "WKNavigation", "WKNavigationAction", "WKNavigationDelegate", "WKWebView", "WKWebViewConfiguration", "WKWebsiteDataStore", "WKWebpagePreferences"] }
 rustix = { version = "1", features = ["fs"] }
 tempfile = "3"

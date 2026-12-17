@@ -1,0 +1,112 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: noiets-macos-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'loidnoir/noiets'
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '14.0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a stable version from main
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor HEAD origin/main
+          version=$(awk -F '"' '/^version = "/ {print $2; exit}' Cargo.toml)
+          test "$GITHUB_REF_NAME" = "v$version"
+      - name: Install the pinned toolchain and Intel standard library
+        run: |
+          rustup show active-toolchain
+          rustup target add x86_64-apple-darwin aarch64-apple-darwin
+      - name: Check formatting and run non-GPU tests
+        run: |
+          cargo fmt --all --check
+          cargo test --locked --workspace --lib --features gpui_platform/runtime_shaders -- --skip inline_code_fences_and_tables_share_the_same_blurred_fill
+          cargo test --locked -p noiets-core -p noiets-history -p noiets-store --tests
+      - name: Build both macOS architectures
+        run: |
+          cargo build --release --locked -p noiets --features gpui_platform/runtime_shaders \
+            --target aarch64-apple-darwin --target x86_64-apple-darwin
+      - name: Package and verify the universal app
+        run: |
+          bash packaging/fetch-sparkle.sh "$RUNNER_TEMP/sparkle"
+          bash packaging/macos/test.sh "$RUNNER_TEMP/sparkle"
+          mkdir dist
+          bash packaging/macos/package.sh target/aarch64-apple-darwin/release/noiets \
+            target/x86_64-apple-darwin/release/noiets "$RUNNER_TEMP/sparkle" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: noiets-dmg
+          path: dist/Noiets-*.dmg
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: noiets-dmg
+          path: dist
+      - name: Verify tag and prevent feed downgrades
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_REF_NAME" --jq .sha)" = "$(git rev-parse HEAD)"
+          latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          python3 -c 'import sys; old,new = [tuple(map(int, t.removeprefix("v").split("."))) for t in sys.argv[1:]]; sys.exit(0 if new > old else "Version must be newer than the latest release")' "$latest" "$GITHUB_REF_NAME"
+          bash packaging/fetch-sparkle.sh "$RUNNER_TEMP/sparkle"
+      - name: Sign the DMG with the existing Sparkle identity
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          set -eo pipefail
+          test -n "$SPARKLE_PRIVATE_KEY"
+          printf '%s' "$SPARKLE_PRIVATE_KEY" | tr -d '\r\n' | \
+            "$RUNNER_TEMP/sparkle/bin/sign_update" --ed-key-file - -p "dist/Noiets-${GITHUB_REF_NAME#v}.dmg" > "$RUNNER_TEMP/signature"
+      - name: Check signature against the installed public key and generate appcast
+        run: |
+          python3 packaging/appcast.py "$GITHUB_REF_NAME" "dist/Noiets-${GITHUB_REF_NAME#v}.dmg" \
+            "$(<"$RUNNER_TEMP/signature")" > dist/appcast.xml
+      - name: Publish only after both draft assets match their local hashes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eo pipefail
+          dmg="dist/Noiets-${GITHUB_REF_NAME#v}.dmg"
+          notes='Universal macOS 14+ build (Apple silicon and Intel). Sparkle-signed update. This app is ad-hoc signed, not Apple-notarized.'
+          if [[ "$GITHUB_REF_NAME" == v0.2.0 ]]; then
+            notes="Noiets is now a Rust/GPUI app with native Vim editing, Markdown previews, local images, tables, math and PDF export. Save your work before updating. Choose File → Open Vault… to reopen your notes; Swift settings and saved views are not imported. $notes"
+          fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Noiets ${GITHUB_REF_NAME#v}" \
+            --notes "$notes" "$dmg" dist/appcast.xml
+          for path in "$dmg" dist/appcast.xml; do
+            digest=$(gh release view "$GITHUB_REF_NAME" --json assets --jq ".assets[] | select(.name == \"${path##*/}\") | .digest")
+            test "$digest" = "sha256:$(shasum -a 256 "$path" | awk '{print $1}')"
+          done
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
