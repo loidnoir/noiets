@@ -8,6 +8,8 @@ use noiets_core::Vault;
 use noiets_editor::{Editor, theme};
 use tempfile::tempdir;
 
+use super::macos::near_color;
+
 pub(super) fn run(app: &mut HeadlessAppContext) -> Result<()> {
     let source = concat!(
         "**0:54 · Inez:** The water gets the last word, but it takes its time.\r\n\r\n",
@@ -17,7 +19,7 @@ pub(super) fn run(app: &mut HeadlessAppContext) -> Result<()> {
         "> See [the bell](bell.md) and $x^2$.\r\n\r\n",
         "`[literal](url)`\r\n",
         "A [mixed](note.md) line with עברית across a long phrase which spans multiple rows to stress bidirectional wrapping.\r\n\r\n",
-        "|A wide column for the note|Other|\r\n|---|---|\r\n|[Go](note.md)|ok|\r\n"
+        "|A wide column for the note|[Other](title.md)|\r\n|---|---|\r\n|[Go](note.md)|ok|\r\n"
     );
     let dir = tempdir()?;
     let path = dir.path().join("At the Net Rack.md");
@@ -68,20 +70,19 @@ pub(super) fn run(app: &mut HeadlessAppContext) -> Result<()> {
         assert!((right.left() - caret(app, index(", not the pier"))?.left()).abs() < px(2.));
         let scale = handle.update(app, |_, w, _| w.scale_factor())?;
         let pixel = |v: gpui::Pixels| (f32::from(v) * scale).round() as u32;
-        let stride = preview.width();
-        let underlined =
-            |image: &[u8], a: gpui::Bounds<gpui::Pixels>, b: gpui::Bounds<gpui::Pixels>| {
-                (pixel(a.center().y)..pixel(a.bottom())).any(|y| {
-                    let width = pixel(b.left()) - pixel(a.left());
-                    let blue = (pixel(a.left())..pixel(b.left()))
-                        .filter(|&x| {
-                            let i = (4 * (y * stride + x)) as usize;
-                            image[i + 2].saturating_sub(image[i]) > 35
-                        })
-                        .count() as u32;
-                    blue * 4 > width * 3
-                })
-            };
+        let underlined = |image: &image::RgbaImage,
+                          a: gpui::Bounds<gpui::Pixels>,
+                          b: gpui::Bounds<gpui::Pixels>| {
+            let span = pixel(a.left())..pixel(b.left());
+            let width = span.end - span.start;
+            (pixel(a.center().y)..pixel(a.bottom())).any(|y| {
+                let accent = span
+                    .clone()
+                    .filter(|&x| near_color(image[(x, y)].0, palette.heading))
+                    .count() as u32;
+                accent * 4 > width * 3
+            })
+        };
         assert!(
             underlined(&preview, left, right),
             "missing primary underline"
@@ -182,8 +183,11 @@ pub(super) fn run(app: &mut HeadlessAppContext) -> Result<()> {
         "window activation followed a link"
     );
     draw(app, 0)?;
+    let header = caret(app, index("ther]"))?;
+    let lower = gpui::point(header.center().x, caret(app, index("Go]"))?.top() - px(4.));
+    dispatch(app, lower, false, false, false)?;
     click(app, index("Go]"), false, false)?;
-    assert_eq!(*events.borrow(), ["note.md"]);
+    assert_eq!(*events.borrow(), ["title.md", "note.md"]);
     events.borrow_mut().clear();
     let padding = caret(app, index("Go]"))?.center() + gpui::point(px(80.), px(0.));
     dispatch(app, padding, false, false, false)?;

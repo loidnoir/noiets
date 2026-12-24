@@ -211,6 +211,9 @@ impl WritingWindow {
             return;
         };
         let open = !bar.expanded.contains(path);
+        if let Some(search) = &mut bar.tree_search {
+            search.opened.retain(|opened| opened != path);
+        }
         bar.set_folder_expanded(path, open, self.editor.read(cx).vault(), cx);
         if !open && matches!(&bar.tree_cursor, Location::Folder(cursor) if cursor.starts_with(path))
         {

@@ -23,6 +23,9 @@ pub(super) enum ShellKey {
     Open,
     SaveLayout,
     Filter,
+    TreeSearch,
+    TreeNextMatch,
+    TreePreviousMatch,
     TreeLeft,
     PaneLeft,
     PaneRight,
@@ -50,23 +53,32 @@ pub(super) fn bind_keys(cx: &mut App) {
             ][..],
             FILTER_CONTEXT,
         ),
+        (&[("ctrl-h", PaneLeft), ("ctrl-l", PaneRight)][..], SHELL),
         (
             &[
                 ("j", Down),
                 ("k", Up),
                 ("g g", First),
                 ("shift-g", Last),
-                ("/", Filter),
                 ("h", TreeLeft),
                 ("l", Open),
-                ("ctrl-h", PaneLeft),
-                ("ctrl-l", PaneRight),
                 ("ctrl-w h", PaneLeft),
                 ("ctrl-w l", PaneRight),
             ][..],
-            SHELL,
+            "NoietsVimShell && !tree-search",
         ),
-        (&[("enter", Enter)][..], "NoietsVimShell && !tree"),
+        (
+            &[("enter", Enter), ("/", Filter)][..],
+            "NoietsVimShell && !tree",
+        ),
+        (
+            &[
+                ("/", TreeSearch),
+                ("n", TreeNextMatch),
+                ("shift-n", TreePreviousMatch),
+            ][..],
+            "NoietsVimShell && tree && !tree-search",
+        ),
     ] {
         cx.bind_keys(
             keys.iter()

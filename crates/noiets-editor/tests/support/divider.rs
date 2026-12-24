@@ -70,8 +70,8 @@ pub(super) fn run(app: &mut HeadlessAppContext) -> Result<()> {
         assert!(
             (pixel(gap.top())..pixel(gap.bottom())).any(|y| {
                 (pixel(rule.left())..pixel(rule.left() + px(60.))).any(|x| {
-                    let [r, _, b, _] = preview[(x, y)].0;
-                    r.abs_diff(bg) > 100 && r.abs_diff(b) < 10
+                    let ink = (palette.text << 8).to_be_bytes();
+                    (0..3).all(|c| preview[(x, y)].0[c].abs_diff(ink[c]) < 10)
                 })
             }),
             "prose above the divider should use body ink"

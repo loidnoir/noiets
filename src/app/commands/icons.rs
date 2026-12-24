@@ -32,7 +32,8 @@ pub(super) fn item(target: &Target, palette: Palette) -> Option<Svg> {
         Target::Destination(Destination::Tag(_)) => return None,
     };
     let color = match target {
-        Target::Command(Reveal) | Target::Destination(Destination::Layout(_)) => 0x65b4f7,
+        Target::Command(Reveal) => 0x65b4f7,
+        Target::Destination(Destination::Layout(_)) => palette.layout,
         _ => palette.muted,
     };
     Some(

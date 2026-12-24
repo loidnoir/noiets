@@ -206,6 +206,43 @@ fn run_note(app: &mut HeadlessAppContext, source: &str, header_rows: usize) -> R
         Ok(())
     };
     let folded = draw(app, 250)?;
+    let scale = handle.update(app, |_, w, _| w.scale_factor())?;
+    let image = app.capture_screenshot(handle.into())?;
+    let background = image[(0, 0)].0[0];
+    let label = folded.top() - px(6.) - folded.size.height;
+    let device = |v: gpui::Pixels| (f32::from(v) * scale).round() as u32;
+    let ink: Vec<(i32, u8)> = (0..image.width())
+        .filter_map(|x| {
+            let strongest = (device(label)..device(label + folded.size.height))
+                .map(|y| image[(x, y)].0[0])
+                .max_by_key(|value| value.abs_diff(background))?;
+            (strongest.abs_diff(background) > 20).then(|| {
+                let offset = (x as f32 / scale - f32::from(folded.left())).floor() as i32;
+                (offset, strongest)
+            })
+        })
+        .collect();
+    let strongest = |columns: std::ops::Range<i32>| {
+        ink.iter()
+            .filter(|(x, _)| columns.contains(x))
+            .map(|&(_, value)| value)
+            .max_by_key(|value| value.abs_diff(background))
+    };
+    let icon = strongest(0..12);
+    let text = strongest(18..110);
+    assert!(icon.is_some(), "the folded header must start with its icon");
+    assert!(
+        strongest(12..17).is_none(),
+        "the icon must stand apart from the label"
+    );
+    assert!(
+        text.is_some() && ink.iter().all(|&(x, _)| x < 110),
+        "the folded label must be the short Header... text"
+    );
+    assert!(
+        icon.unwrap().abs_diff(text.unwrap()) <= 24,
+        "the icon must share the label's ink"
+    );
     if header_rows == 6 {
         capture(app, "header-closed.png")?;
     }
@@ -278,7 +315,7 @@ fn run_note(app: &mut HeadlessAppContext, source: &str, header_rows: usize) -> R
     })?;
     draw(app, 0)?;
     let pos = point(
-        folded.left() + px(4.),
+        folded.left() + px(30.),
         folded.center().y - folded.size.height,
     );
     app.update_window(handle.into(), |_, w, cx| {
@@ -303,7 +340,7 @@ fn run_note(app: &mut HeadlessAppContext, source: &str, header_rows: usize) -> R
     })?;
     assert!(
         selection(app)?.start < start,
-        "clicking Document header ... must enter the real header"
+        "clicking the folded Header... row must enter the real header"
     );
     draw(app, 0)?;
     assert_eq!(draw(app, 300)?.top(), raw.top());

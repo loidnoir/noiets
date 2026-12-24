@@ -265,12 +265,7 @@ Leave a little room.";
                 "wrong {appearance} background color: {:?}",
                 image[(0, 0)]
             );
-            for color in [
-                palette.heading,
-                palette.code,
-                palette.marker,
-                palette.code_bg,
-            ] {
+            for color in [palette.heading, palette.code, palette.marker] {
                 assert!(
                     image.pixels().any(|pixel| near_color(pixel.0, color)),
                     "no rendered pixels near the {appearance} Markdown color {color:#08x}"
@@ -299,7 +294,7 @@ Leave a little room.";
             let close = original.rfind("```").unwrap();
             for (first, last, color) in [
                 (quote, blank - 2, palette.marker),
-                (open, close, palette.code_bg),
+                (open, close, palette.table_bg),
             ] {
                 let (top, join, bottom) = window.update(&mut app, |editor, win, cx| {
                     let bounds = win.bounds();
@@ -311,17 +306,33 @@ Leave a little room.";
                     let pixel = |v: gpui::Pixels| (f32::from(v) * scale).round() as u32;
                     (pixel(a.top()), pixel(a.bottom()), pixel(b.bottom()) - 1)
                 })?;
+                let filled = |col, row| matches_fill(image[(col, row)].0, color, image[(0, row)].0);
                 let left = (0..image.width())
-                    .find(|&col| near_color(image[(col, join)].0, color))
-                    .expect("continuous fill at the join between rows");
+                    .find(|&col| filled(col, (top + join) / 2))
+                    .unwrap_or_else(|| panic!("{appearance}: missing fill {color:#08x}"));
                 assert!(
-                    !near_color(image[(left, top)].0, color)
-                        && !near_color(image[(left, bottom)].0, color),
-                    "{appearance}: outer corners should be rounded, not the joins"
+                    filled(left, join - 1) && filled(left, join),
+                    "{appearance}: fill {color:#08x} should be continuous at the join"
+                );
+                assert!(
+                    !filled(left, top) && !filled(left, bottom),
+                    "{appearance}: outer corners of fill {color:#08x} should be rounded"
                 );
             }
+            window.update(&mut app, |editor, _, _| editor.set_blurred_backdrop(true))?;
+            app.update_window(editor, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })?;
+            let glass = app.capture_screenshot(editor)?;
+            assert!(
+                (x..glass.width()).any(|col| near_color(glass[(col, y)].0, palette.text)),
+                "{appearance}: quote text should use the body color on glass"
+            );
+            window.update(&mut app, |editor, _, _| editor.set_blurred_backdrop(false))?;
             if let Some(directory) = &directory {
                 image.save(directory.join(format!("writing-surface-{appearance}.png")))?;
+                glass.save(directory.join(format!("writing-glass-{appearance}.png")))?;
             }
         }
         let vault = Vault::open_file(&path)?;
@@ -567,7 +578,7 @@ Leave a little room.";
             let ink: [(Option<u32>, u8); 2] = std::array::from_fn(|i| {
                 let mut left = None;
                 let mut contrast = 0;
-                let bg = theme::KODA_GLADE.code_bg.to_be_bytes()[1];
+                let bg = theme::KODA_GLADE.table_bg.to_be_bytes()[1];
                 for x in column..column + 200 {
                     for y in rows[i].start + 6..rows[i].end - 6 {
                         let delta = bg.saturating_sub(image[(x, y)].0[0]);
@@ -896,6 +907,16 @@ Leave a little room.";
     pub(super) fn near_color([r, g, b, a]: [u8; 4], color: u32) -> bool {
         let [_, red, green, blue] = color.to_be_bytes();
         a == 255 && r.abs_diff(red) <= 8 && g.abs_diff(green) <= 8 && b.abs_diff(blue) <= 8
+    }
+
+    pub(super) fn matches_fill(pixel: [u8; 4], color: u32, background: [u8; 4]) -> bool {
+        let [_, r, g, b] = color.to_be_bytes();
+        let distance = |target: [u8; 4]| -> u32 {
+            (0..3)
+                .map(|c| u32::from(pixel[c].abs_diff(target[c])))
+                .sum()
+        };
+        near_color(pixel, color) && distance([r, g, b, 255]) < distance(background)
     }
 
     fn press(

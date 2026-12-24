@@ -64,10 +64,11 @@ pub(super) fn run(app: &mut HeadlessAppContext) -> Result<()> {
                 (left, right, rtl, window.scale_factor())
             })?;
             let pixel = |value: gpui::Pixels| (f32::from(value) * scale).round() as u32;
-            let background = image[(image.width() * 3 / 4, pixel(left.center().y))];
+            let y = pixel(left.center().y);
+            let fill = image[(image.width() * 3 / 4, y)].0;
             assert!(
-                super::macos::near_color(background.0, palette.code_bg),
-                "missing code block background with selection at {selected}: {background:?}"
+                super::macos::matches_fill(fill, palette.table_bg, image[(0, y)].0),
+                "missing code block background with selection at {selected}: {fill:?}"
             );
             for expected in [palette.syntax.operator, palette.syntax.variable] {
                 assert!(

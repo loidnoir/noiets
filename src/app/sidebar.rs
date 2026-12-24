@@ -61,6 +61,8 @@ pub(super) struct Sidebar {
     tree_delete: Option<Location>,
     tree_count: usize,
     tree_g: bool,
+    tree_search: Option<vim::TreeSearch>,
+    tree_search_query: String,
     note_cursor: Option<usize>,
     note_keys: notes::NoteKeys,
     store: Option<LayoutStore>,
@@ -151,6 +153,8 @@ impl Sidebar {
             tree_delete: None,
             tree_count: 0,
             tree_g: false,
+            tree_search: None,
+            tree_search_query: String::new(),
             note_cursor: None,
             note_keys: Default::default(),
             location: Location::Folder(folder),
@@ -182,6 +186,7 @@ impl Sidebar {
         cx.on_blur(&bar.tree_focus, window, |this, _, cx| {
             if let Some(bar) = &mut this.sidebar {
                 bar.cancel_tree_operator();
+                bar.cancel_tree_search(this.editor.read(cx).vault(), cx);
                 cx.notify();
             }
         })
@@ -347,15 +352,6 @@ impl Sidebar {
             .filter(|&ix| self.matches(vault, ix, &query))
             .collect();
     }
-
-    fn title(&self, vault: &Vault) -> String {
-        match &self.location {
-            Location::Trash => "Trash".into(),
-            Location::Search => "Search".into(),
-            Location::Layout(i) => self.layouts[*i].name.clone(),
-            Location::Folder(path) => folder_name(vault, path),
-        }
-    }
 }
 
 fn sort_key(item: &NoteSummary) -> (std::cmp::Reverse<jiff::Timestamp>, &Path) {
@@ -391,11 +387,12 @@ impl WritingWindow {
         let Some(bar) = self.sidebar.as_mut() else {
             return;
         };
+        let vault = self.editor.read(cx).vault();
+        bar.cancel_tree_search(vault, cx);
         bar.cancel_tree_operator();
         bar.tree_cursor = location.clone();
         if let Location::Folder(path) = &location {
             let open = !toggle || !bar.expanded.contains(path);
-            let vault = self.editor.read(cx).vault();
             bar.set_folder_expanded(path, open, vault, cx);
             if toggle && bar.location == location && Sidebar::first_child(vault, path).is_some() {
                 cx.notify();
@@ -548,7 +545,7 @@ pub(super) fn tag_color(tag: &str, colors: Palette) -> Hsla {
     let pure = hsla(hue, 1., 0.5, 1.).to_rgb();
     let brightness = 0.21 * pure.r + 0.72 * pure.g + 0.07 * pure.b;
     if Hsla::from(rgb(colors.bg)).l < 0.5 {
-        hsla(hue, 0.82, 0.87 - 0.20 * brightness, 1.)
+        hsla(hue, 0.82, 0.95 - 0.21 * brightness, 1.)
     } else {
         hsla(hue, 0.72, 0.35 - 0.21 * brightness, 1.)
     }

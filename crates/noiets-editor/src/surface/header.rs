@@ -1,13 +1,17 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, Pixels, Point, ShapedLine, TextAlign, TextRun, Window, ease_in_out, font, px, rgb,
+    App, Bounds, Hsla, Pixels, Point, ShapedLine, SharedString, TextAlign, TextRun,
+    TransformationMatrix, Window, ease_in_out, font, point, px, rgb, size,
 };
 
 use super::{Metrics, Palette, Row};
 use crate::theme::PROSE;
 
-const PREVIEW: &str = "Document header ...";
+const PREVIEW: &str = "Header...";
+const ICON: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M4 2l4 4-4 4" fill="none" stroke="black" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
+const ICON_SIZE: f32 = 12.;
+const ICON_GAP: f32 = 6.;
 const DURATION: Duration = Duration::from_millis(150);
 
 pub(super) struct Header {
@@ -16,6 +20,7 @@ pub(super) struct Header {
     pub(super) height: Pixels,
     pub(super) first_yaml: usize,
     preview: ShapedLine,
+    ink: Hsla,
 }
 
 impl Header {
@@ -30,13 +35,14 @@ impl Header {
         let last = &rows[row_count - 1];
         let header = &text[..end];
         let first_yaml = header.find('\n').unwrap() + 1;
+        let ink = rgb(colors.muted).into();
         let preview = window.text_system().shape_line(
             PREVIEW.into(),
             px(Metrics::FONT),
             &[TextRun {
                 len: PREVIEW.len(),
                 font: font(PROSE),
-                color: rgb(colors.muted).into(),
+                color: ink,
                 background_color: None,
                 underline: None,
                 strikethrough: None,
@@ -49,6 +55,7 @@ impl Header {
             height: last.y + last.height,
             first_yaml,
             preview,
+            ink,
         }
     }
 
@@ -64,11 +71,22 @@ impl Header {
         window: &mut Window,
         cx: &mut App,
     ) {
+        let line = px(Metrics::LINE);
+        let icon = px(ICON_SIZE);
+        let _ = window.paint_svg(
+            Bounds::new(origin + point(px(0.), (line - icon) / 2.), size(icon, icon)),
+            SharedString::new_static("noiets-editor/header-disclosure.svg"),
+            Some(ICON),
+            TransformationMatrix::unit(),
+            self.ink,
+            cx,
+        );
+        let indent = icon + px(ICON_GAP);
         let _ = self.preview.paint(
-            origin,
-            px(Metrics::LINE),
+            origin + point(indent, px(0.)),
+            line,
             TextAlign::Left,
-            Some(width),
+            Some(width - indent),
             window,
             cx,
         );
@@ -146,6 +164,7 @@ mod tests {
             height: px(3. * Metrics::LINE),
             first_yaml: 4,
             preview: ShapedLine::default(),
+            ink: Hsla::default(),
         };
         let now = Instant::now();
         let folded = Frame::next(None, false, None, false, now);

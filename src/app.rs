@@ -349,19 +349,19 @@ impl Render for WritingWindow {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(
-                Self::titlebar(cx)
-                    .text_color(rgb(palette.muted))
+            .child(Self::titlebar(cx).when(previewing, |bar| {
+                bar.text_color(rgb(palette.muted))
                     .text_size(px(Metrics::LABEL))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(div().flex_1().min_w_0().flex().justify_center().child(
-                        div().max_w(relative(0.85)).truncate().child(if previewing {
-                            "Trash · Read Only".into()
-                        } else {
-                            self.title.clone()
-                        }),
-                    )),
-            )
+                    .child(
+                        div().flex_1().min_w_0().flex().justify_center().child(
+                            div()
+                                .max_w(relative(0.85))
+                                .truncate()
+                                .child("Trash · Read Only"),
+                        ),
+                    )
+            }))
             .relative()
             .child(if let Some(preview) = preview {
                 preview.w(column).self_center()
@@ -400,7 +400,7 @@ impl Render for WritingWindow {
                         .items_center()
                         .px(px(10.))
                         .rounded(px(9.))
-                        .bg(rgb(palette.code_bg))
+                        .bg(rgb(palette.table_bg))
                         .border_1()
                         .border_color(rgb(palette.marker).opacity(0.18))
                         .text_color(rgb(palette.muted))

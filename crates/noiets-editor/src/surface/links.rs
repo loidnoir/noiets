@@ -125,9 +125,9 @@ impl Geometry {
             return hits;
         }
         let origin = self.body_origin();
-        let first = layout
-            .rows
-            .partition_point(|row| origin.y + row.y + row.height <= self.viewport.top());
+        let first = layout.rows.partition_point(|row| {
+            origin.y + row.y + self.grid_band(row).end <= self.viewport.top()
+        });
         for row in &layout.rows[first..] {
             let top = origin.y + row.y;
             if top >= self.viewport.bottom() {
@@ -150,7 +150,10 @@ impl Geometry {
                 let left = x(link.label.start.max(row.range.start)).max(origin.x);
                 let right = x(link.label.end.min(row.range.end)).min(origin.x + layout.width);
                 if left < right {
-                    let bounds = Bounds::new(point(left, top), size(right - left, row.height));
+                    let bounds = Bounds::new(
+                        point(left, top),
+                        size(right - left, self.grid_band(row).end),
+                    );
                     hits.push(Hit {
                         hitbox: window.insert_hitbox(bounds, Default::default()),
                         index,

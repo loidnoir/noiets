@@ -72,10 +72,10 @@ pub struct Palette {
     pub muted: u32,
     pub marker: u32,
     pub heading: u32,
+    pub layout: u32,
     pub code: u32,
     pub code_block: u32,
-    pub code_bg: u32,
-    pub code_block_overlay: Option<Hsla>,
+    pub glass_overlay: Option<Hsla>,
     pub table_bg: u32,
     pub syntax: SyntaxPalette,
     pub quote: u32,
@@ -87,16 +87,16 @@ pub const KODA_GLADE: Palette = Palette {
     text: 0x000000,
     muted: 0x696969,
     marker: 0x999999,
-    heading: 0x325cc0,
+    heading: 0x489429,
+    layout: 0x57b52f,
     code: 0x7a3e9d,
     code_block: 0x7a3e9d,
-    code_bg: 0xeaf0f0,
-    code_block_overlay: None,
+    glass_overlay: None,
     table_bg: 0xeaf0f0,
     syntax: SyntaxPalette {
         comment: 0x696969,
         keyword: 0x525252,
-        function: 0x325cc0,
+        function: 0x489429,
         variable: 0x000000,
         string: 0x448c27,
         number: 0x7a3e9d,
@@ -108,29 +108,31 @@ pub const KODA_GLADE: Palette = Palette {
     selection: 0xe2eeee,
 };
 
+pub const MOSS_INSET_BG: u32 = 0x1e1f21;
+
 pub const KODA_MOSS: Palette = Palette {
-    bg: 0x0e1415,
-    text: 0xcecece,
-    muted: 0x999999,
-    marker: 0x707070,
-    heading: 0x71ade7,
+    bg: 0x232427,
+    text: 0xb5b7bc,
+    muted: 0x767880,
+    marker: 0x5e6166,
+    heading: 0x84bd2c,
+    layout: 0x79ad26,
     code: 0xdfdf8e,
-    code_block: 0xcecece,
-    code_bg: 0x182325,
-    code_block_overlay: None,
-    table_bg: 0x182325,
+    code_block: 0xb5b7bc,
+    glass_overlay: None,
+    table_bg: MOSS_INSET_BG,
     syntax: SyntaxPalette {
         comment: 0x707070,
         keyword: 0x999999,
-        function: 0x71ade7,
-        variable: 0xcecece,
+        function: 0x84bd2c,
+        variable: 0xb5b7bc,
         string: 0x95cb82,
         number: 0xdfdf8e,
         r#type: 0x708b8d,
         operator: 0x708b8d,
         punctuation: 0x708b8d,
     },
-    quote: 0x999999,
+    quote: 0x767880,
     selection: 0x30464a,
 };
 
@@ -144,21 +146,16 @@ impl Palette {
     }
 
     pub(crate) fn for_editor(self, blurred: bool) -> Self {
-        let code_bg = match (blurred, self) {
-            (true, KODA_GLADE) => 0xffffff,
-            (true, KODA_MOSS) => 0x0a0e10,
+        let tint = match (blurred, self) {
+            (true, KODA_GLADE) => rgb(0xffffff),
+            (true, KODA_MOSS) => rgb(self.bg).blend(rgb(self.text).opacity(0.10)),
             _ => return self,
         };
         Self {
-            code_bg,
-            code_block_overlay: Some(rgb(code_bg).opacity(0.4).into()),
+            quote: self.text,
+            glass_overlay: Some(tint.opacity(0.8).into()),
             ..self
         }
-    }
-
-    pub(crate) fn code_background(self) -> Hsla {
-        self.code_block_overlay
-            .unwrap_or_else(|| rgb(self.code_bg).into())
     }
 
     pub fn for_appearance(appearance: WindowAppearance) -> Self {

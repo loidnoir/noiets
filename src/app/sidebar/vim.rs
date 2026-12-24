@@ -1,5 +1,12 @@
 use super::*;
 use crate::app::vim::ShellKey;
+use unicode_segmentation::UnicodeSegmentation;
+
+pub(super) struct TreeSearch {
+    start: Location,
+    query: String,
+    pub(super) opened: Vec<PathBuf>,
+}
 
 impl Sidebar {
     pub(super) fn folder_paths(vault: &Vault) -> impl Iterator<Item = &Path> {
@@ -90,9 +97,91 @@ impl Sidebar {
         self.tree_g = false;
     }
 
+    fn tree_search_match(
+        &self,
+        from: &Location,
+        query: &str,
+        backwards: bool,
+        vault: &Vault,
+    ) -> Option<Location> {
+        if query.is_empty() {
+            return None;
+        }
+        let query = query.to_lowercase();
+        let rows = (0..self.layouts.len())
+            .map(Location::Layout)
+            .chain(Self::folder_paths(vault).map(|path| Location::Folder(path.to_owned())))
+            .collect::<Vec<_>>();
+        let split = rows
+            .iter()
+            .position(|row| row == from)
+            .map_or(0, |i| i + usize::from(!backwards));
+        let (before, after) = rows.split_at(split);
+        let matches = |row: &&Location| match row {
+            Location::Layout(i) => single_line(&self.layouts[*i].name)
+                .to_lowercase()
+                .contains(&query),
+            Location::Folder(path) => single_line(&folder_name(vault, path))
+                .to_lowercase()
+                .contains(&query),
+            _ => false,
+        };
+        if backwards {
+            before.iter().rev().chain(after.iter().rev()).find(matches)
+        } else {
+            after.iter().chain(before).find(matches)
+        }
+        .cloned()
+    }
+
+    fn reveal_tree_match(&mut self, cursor: Location, vault: &Vault, cx: &App) -> Vec<PathBuf> {
+        let opened = match &cursor {
+            Location::Folder(path) => path
+                .ancestors()
+                .skip(1)
+                .filter(|parent| self.set_folder_expanded(parent, true, vault, cx))
+                .map(Path::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.tree_cursor = cursor;
+        self.reveal_tree_cursor();
+        opened
+    }
+
+    fn preview_tree_search(&mut self, search: &mut TreeSearch, vault: &Vault, cx: &App) {
+        let cursor = self
+            .tree_search_match(&search.start, &search.query, false, vault)
+            .unwrap_or_else(|| search.start.clone());
+        search.opened.retain(|path| {
+            if matches!(&cursor, Location::Folder(target) if target != path && target.starts_with(path)) {
+                true
+            } else {
+                self.set_folder_expanded(path, false, vault, cx);
+                false
+            }
+        });
+        search
+            .opened
+            .extend(self.reveal_tree_match(cursor, vault, cx));
+    }
+
+    pub(super) fn cancel_tree_search(&mut self, vault: &Vault, cx: &App) {
+        if let Some(search) = self.tree_search.take() {
+            for path in search.opened {
+                self.set_folder_expanded(&path, false, vault, cx);
+            }
+            self.tree_cursor = search.start;
+            self.reveal_tree_cursor();
+        }
+    }
+
     pub(in crate::app) fn tree_status(&self, window: &Window) -> Option<String> {
         if !self.visible || !self.tree_focus.is_focused(window) {
             return None;
+        }
+        if let Some(search) = &self.tree_search {
+            return Some(format!("TREE · NORMAL  /{}", search.query));
         }
         let mode = if self.tree_visual() {
             "TREE · VISUAL"
@@ -174,6 +263,73 @@ impl Sidebar {
 }
 
 impl WritingWindow {
+    pub(super) fn tree_search_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(bar) = &mut self.sidebar else { return };
+        let Some(search) = &mut bar.tree_search else {
+            return;
+        };
+        let key = &event.keystroke;
+        let text = key.key_char.as_deref();
+        if key.modifiers.platform || key.modifiers.control || key.modifiers.alt && text.is_none() {
+            return;
+        }
+        cx.stop_propagation();
+        window.prevent_default();
+        let vault = self.editor.read(cx).vault();
+        match (!key.modifiers.alt).then_some(key.key.as_str()) {
+            Some("escape") => bar.cancel_tree_search(vault, cx),
+            Some("enter") => {
+                if event.is_held {
+                    return;
+                }
+                let query = bar.tree_search.take().unwrap().query;
+                if !query.is_empty() {
+                    bar.tree_search_query = query;
+                }
+            }
+            Some("backspace") if search.query.is_empty() => bar.cancel_tree_search(vault, cx),
+            name => {
+                match name {
+                    Some("backspace") => {
+                        let (i, _) = search.query.grapheme_indices(true).next_back().unwrap();
+                        search.query.truncate(i);
+                    }
+                    Some("space") => search.query.push(' '),
+                    _ if let Some(text) = text => {
+                        if text.is_empty() || text.chars().any(char::is_control) {
+                            return;
+                        }
+                        search.query.push_str(text);
+                    }
+                    Some(name) => {
+                        let mut chars = name.chars();
+                        let Some(ch) = chars
+                            .next()
+                            .filter(|ch| !ch.is_control() && chars.next().is_none())
+                        else {
+                            return;
+                        };
+                        search.query.push(if key.modifiers.shift {
+                            ch.to_ascii_uppercase()
+                        } else {
+                            ch
+                        });
+                    }
+                    None => return,
+                }
+                let mut search = bar.tree_search.take().unwrap();
+                bar.preview_tree_search(&mut search, vault, cx);
+                bar.tree_search = Some(search);
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn tree_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -425,10 +581,38 @@ impl WritingWindow {
             return;
         }
         let bar = self.sidebar.as_mut().unwrap();
+        let vault = self.editor.read(cx).vault();
         bar.tree_delete = None;
         bar.tree_g = false;
         let count = std::mem::take(&mut bar.tree_count);
-        let vault = self.editor.read(cx).vault();
+        match key {
+            ShellKey::TreeSearch => {
+                bar.cancel_tree_operator();
+                bar.tree_search = Some(TreeSearch {
+                    start: bar.tree_cursor.clone(),
+                    query: String::new(),
+                    opened: Vec::new(),
+                });
+                cx.notify();
+                return;
+            }
+            ShellKey::TreeNextMatch | ShellKey::TreePreviousMatch => {
+                if bar.tree_visual() && bar.tree_selection(&bar.tree_rows(vault)).is_none() {
+                    bar.cancel_tree_operator();
+                }
+                if let Some(cursor) = bar.tree_search_match(
+                    &bar.tree_cursor,
+                    &bar.tree_search_query,
+                    key == ShellKey::TreePreviousMatch,
+                    vault,
+                ) {
+                    bar.reveal_tree_match(cursor, vault, cx);
+                }
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
         let rows = bar.tree_rows(vault);
         let index = rows.iter().position(|row| *row == bar.tree_cursor);
         match key {

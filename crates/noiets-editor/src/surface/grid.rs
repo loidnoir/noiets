@@ -1,9 +1,9 @@
-use std::{ops::Range, rc::Rc, sync::Arc};
+use std::{ops::Range, rc::Rc, sync::Arc, time::Instant};
 
 use gpui::{Bounds, LineLayout, Pixels, Point, ShapedLine, Window, fill, point, px, rgb, size};
 use pulldown_cmark::Alignment;
 
-use super::{Metrics, Palette, Row};
+use super::{Geometry, Layout, Metrics, Palette, Row, Selection, code_slide::LinePreviewFrame};
 use crate::table;
 
 const INSET: f32 = 12.;
@@ -14,6 +14,69 @@ pub(super) struct Grid {
     edges: Rc<[Pixels]>,
     separator: usize,
     stops: Vec<(usize, Pixels)>,
+}
+
+impl Geometry {
+    pub(super) fn next_grid_preview(
+        &self,
+        layout: &Layout,
+        y: Range<Pixels>,
+        selection: Option<Selection>,
+        reduce_motion: bool,
+        now: Instant,
+    ) -> LinePreviewFrame {
+        let previous = self.layout.as_deref();
+        let first = layout
+            .rows
+            .partition_point(|row| row.y + row.height <= y.start);
+        let groups = layout.rows[first..]
+            .iter()
+            .take_while(|row| row.y < y.end)
+            .enumerate()
+            .filter_map(|(i, row)| {
+                let group = &row.grid.as_ref()?.range;
+                if i != 0 && row.range.start != group.start {
+                    return None;
+                }
+                let previous = previous?;
+                if std::ptr::eq(previous, layout) {
+                    return Some((group, group));
+                }
+                let at = |start| {
+                    let row = &previous.rows[previous.row_at(start, false)?];
+                    let old = &row.grid.as_ref()?.range;
+                    (old.start == start).then_some(old)
+                };
+                let delta = previous.text.len() as isize - layout.text.len() as isize;
+                if delta != 0
+                    && let Some(old) = group.start.checked_add_signed(delta).and_then(at)
+                    && previous.text[old.clone()] == layout.text[group.clone()]
+                {
+                    return Some((old, group));
+                }
+                Some((at(group.start)?, group))
+            });
+        LinePreviewFrame::next(
+            previous.map(|_| &self.grid_preview),
+            selection,
+            reduce_motion,
+            now,
+            groups,
+        )
+    }
+
+    pub(super) fn grid_band(&self, row: &Row) -> Range<Pixels> {
+        let mut band = px(0.)..row.height;
+        if let Some(grid) = &row.grid {
+            let extra = px(Metrics::TABLE_SEPARATOR) * self.grid_preview.progress(&grid.range);
+            if row.range.start == grid.range.start {
+                band.end += extra;
+            } else if row.range.start == grid.separator {
+                band.start += extra;
+            }
+        }
+        band
+    }
 }
 
 struct Measured {
@@ -223,40 +286,40 @@ impl Grid {
             .map_or(px(0.), |(_, x)| x)
     }
 
-    pub fn paint(&self, row: &Row, origin: Point<Pixels>, colors: Palette, window: &mut Window) {
+    pub fn paint(
+        &self,
+        row: &Row,
+        origin: Point<Pixels>,
+        band: Range<Pixels>,
+        progress: f32,
+        colors: Palette,
+        window: &mut Window,
+    ) {
         let first = row.range.start == self.range.start;
         let separator = row.range.start == self.separator;
-        let last = row.range.end == self.range.end;
+        if band.is_empty() || (separator && row.range.end == self.range.end) {
+            return;
+        }
         let left = self.edges[0] + px(PIPE / 2.);
         let width = *self.edges.last().unwrap() - self.edges[0];
-        let rule = rgb(colors.marker).opacity(0.4);
+        let rule = rgb(colors.marker).opacity(0.4 * progress);
+        let origin = origin + point(px(0.), band.start);
         let top = origin + point(left, px(0.));
-        let bottom = if separator {
-            row.height / 2.
-        } else {
-            row.height
-        };
-        let height = if separator && last {
-            bottom
-        } else {
-            row.height
-        };
-        if let Some(tint) = colors.code_block_overlay {
-            window.paint_quad(fill(Bounds::new(top, size(width, height)), tint));
-        } else if first || separator {
-            window.paint_quad(fill(
-                Bounds::new(top, size(width, bottom)),
-                rgb(colors.table_bg),
-            ));
+        let height = band.end - band.start;
+        let bounds = Bounds::new(top, size(width, height));
+        if first {
+            window.paint_quad(fill(bounds, rgb(colors.table_bg).opacity(progress)));
+            window.paint_quad(fill(Bounds::new(top, size(width, px(1.))), rule));
+        } else if let Some(tint) = colors.glass_overlay {
+            window.paint_quad(fill(bounds, tint.opacity(progress)));
         }
         for x in self.edges.iter() {
             let pos = origin + point(*x + px(PIPE / 2.), px(0.));
             window.paint_quad(fill(Bounds::new(pos, size(px(1.), height)), rule));
         }
-        let y = if first { px(0.) } else { bottom - px(1.) };
-        window.paint_quad(fill(
-            Bounds::new(top + point(px(0.), y), size(width, px(1.))),
-            rule,
-        ));
+        if !separator {
+            let bottom = top + point(px(0.), height - px(1.));
+            window.paint_quad(fill(Bounds::new(bottom, size(width, px(1.))), rule));
+        }
     }
 }

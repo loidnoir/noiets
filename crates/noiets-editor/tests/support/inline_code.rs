@@ -49,7 +49,7 @@ pub(super) fn run(app: &mut HeadlessAppContext) -> Result<()> {
             let fills: Vec<_> = window
                 .painted_quads()
                 .into_iter()
-                .filter(|quad| quad.background.as_solid() == Some(rgb(palette.code_bg).into()))
+                .filter(|quad| quad.background.as_solid() == Some(rgb(palette.table_bg).into()))
                 .collect();
             (carets, fills, window.scale_factor())
         })
@@ -116,7 +116,7 @@ pub(super) fn run(app: &mut HeadlessAppContext) -> Result<()> {
             assert!(
                 !contains_ink(tick, tick + 1, &|x, y| {
                     let pixel = shown[(x, y)].0;
-                    !near_color(pixel, palette.bg) && !near_color(pixel, palette.code_bg)
+                    !near_color(pixel, palette.bg) && !near_color(pixel, palette.table_bg)
                 }),
                 "{name}: backtick is visible in preview"
             );

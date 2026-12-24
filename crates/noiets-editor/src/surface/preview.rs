@@ -633,6 +633,7 @@ pub(super) struct Paint<'a> {
     shift: Option<super::code_slide::Shift>,
     quote_dx: Pixels,
     label_opacity: f32,
+    table_opacity: f32,
 }
 
 impl<'a> Paint<'a> {
@@ -657,6 +658,7 @@ impl<'a> Paint<'a> {
             shift: None,
             quote_dx: px(0.),
             label_opacity: 1.,
+            table_opacity: 1.,
         }
     }
 
@@ -706,17 +708,7 @@ impl<'a> Paint<'a> {
         }
         let glyphs = row.body.runs.iter().flat_map(|run| &run.glyphs);
         let reordered = !glyphs.clone().is_sorted_by_key(|glyph| glyph.index);
-        let background = if self.shows_grid()
-            && row
-                .grid
-                .as_ref()
-                .is_some_and(|grid| grid.range.start == row.range.start)
-            && colors.code_bg == colors.table_bg
-        {
-            rgb(colors.bg).into()
-        } else {
-            colors.code_background()
-        };
+        let background = rgb(colors.table_bg);
         for code in spans {
             let start = (code.range.start + code.ticks).max(row.body_start());
             let end = (code.range.end - code.ticks).min(row.range.end);
@@ -789,20 +781,30 @@ impl<'a> Paint<'a> {
                 bottom_right: bottom,
             }
         };
+        let rail_radius = QUOTE_RAIL_WIDTH / 2.;
+        if let (Some(tint), Some(x)) = (colors.glass_overlay, preview.quote_x)
+            && self.inactive[Group::Quote as usize]
+            && width > x
+        {
+            let bounds = Bounds::new(
+                origin + point(x, -quote_gap),
+                size(width - x, row.height + quote_gap),
+            );
+            window.paint_quad(fill(bounds, tint).corner_radii(corners(Group::Quote, rail_radius)));
+        }
         if preview.code_group().is_some() {
             let bounds = Bounds::new(
                 origin - point(px(3.), px(0.)),
                 size(width + px(6.), row.height),
             );
             window.paint_quad(
-                fill(bounds, colors.code_background()).corner_radii(corners(Group::Code, 6.)),
+                fill(bounds, rgb(colors.table_bg)).corner_radii(corners(Group::Code, 6.)),
             );
         }
         self.paint_inline_code(row, origin, colors, window);
         if let Some(bounds) = self.quote_bounds(row, origin, quote_gap) {
             window.paint_quad(
-                fill(bounds, rgb(colors.marker))
-                    .corner_radii(corners(Group::Quote, QUOTE_RAIL_WIDTH / 2.)),
+                fill(bounds, rgb(colors.marker)).corner_radii(corners(Group::Quote, rail_radius)),
             );
         }
     }
@@ -854,8 +856,10 @@ impl<'a> Paint<'a> {
         ))
     }
 
-    pub(super) fn shows_grid(&self) -> bool {
-        self.inactive[Group::Table as usize]
+    pub(super) fn with_grid_progress(mut self, progress: f32) -> Self {
+        self.inactive[Group::Table as usize] = progress == 1.;
+        self.table_opacity = 1. - progress;
+        self
     }
 
     pub(super) fn shows_raw_list_marker(&self) -> bool {
@@ -922,6 +926,9 @@ impl<'a> Paint<'a> {
                         let end = byte + run.raw.len as usize;
                         while byte < end {
                             let mut style = run.decoration(self.inactive, self.label_opacity);
+                            if matches!(run.effect, Some((Effect::Hide(Group::Table), _))) {
+                                style.color = style.color.opacity(self.table_opacity);
+                            }
                             while ticks.peek().is_some_and(|tick| tick.end <= byte) {
                                 ticks.next();
                             }

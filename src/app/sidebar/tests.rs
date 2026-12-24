@@ -4,7 +4,7 @@ use std::fs;
 
 #[test]
 fn tag_colors_are_distinct_and_case_insensitive_in_both_themes() {
-    use noiets_editor::theme::{KODA_GLADE, KODA_MOSS};
+    use noiets_editor::theme::{KODA_GLADE, KODA_MOSS, MOSS_INSET_BG};
 
     let luminance = |color: gpui::Rgba| {
         let linear = |v: f32| {
@@ -16,8 +16,8 @@ fn tag_colors_are_distinct_and_case_insensitive_in_both_themes() {
         };
         0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
     };
-    for palette in [KODA_GLADE, KODA_MOSS] {
-        let focused = gpui::rgb(palette.bg).blend(gpui::rgb(palette.heading).opacity(0.30));
+    for (palette, list_bg) in [(KODA_GLADE, KODA_GLADE.bg), (KODA_MOSS, MOSS_INSET_BG)] {
+        let focused = gpui::rgb(list_bg).blend(gpui::rgb(palette.heading).opacity(0.30));
         let tags = ["philosophy", "socrates", "plato", "programming"];
         let colors = tags.map(|tag| super::tag_color(tag, palette));
         assert_eq!(colors[0], super::tag_color("Philosophy", palette));
@@ -25,7 +25,7 @@ fn tag_colors_are_distinct_and_case_insensitive_in_both_themes() {
             assert!(color.s >= 0.6);
             let text = color.to_rgb();
             let fg = luminance(text) + 0.05;
-            let bg = luminance(focused.blend(text.opacity(0.08))) + 0.05;
+            let bg = luminance(focused.blend(text.opacity(0.15))) + 0.05;
             assert!(fg.max(bg) / fg.min(bg) >= 4.5, "{} too faint", tags[i]);
             for other in &colors[..i] {
                 let gap = (color.h - other.h).abs();
@@ -622,7 +622,7 @@ fn vim_filter_pane_transfer_preserves_native_input_and_the_open_draft() -> std::
             cx,
         )
     });
-    shell.simulate_keystrokes("ctrl-h ctrl-h g g j enter / j k g g / h l l enter");
+    shell.simulate_keystrokes("ctrl-h ctrl-h g g j enter ctrl-l / j k g g / h l l enter");
     shell.update(|s, w, cx| {
         let bar = s.sidebar.as_ref().unwrap();
         assert!(bar.filter.focus_handle(cx).is_focused(w));
@@ -652,6 +652,48 @@ fn vim_filter_pane_transfer_preserves_native_input_and_the_open_draft() -> std::
     assert_eq!(fs::read(root.path().join("Home.md"))?, b"Home");
     assert!(!settings.exists());
     Ok(())
+}
+
+#[test]
+fn note_time_keeps_age_thresholds_and_pluralizes_each_unit() {
+    use jiff::Timestamp;
+
+    let note = noiets_core::Note {
+        path: "Note.md".into(),
+        name: "Note".into(),
+        tags: Vec::new(),
+        description: None,
+        date: None,
+        created_at: Timestamp::UNIX_EPOCH,
+        updated_at: Timestamp::UNIX_EPOCH,
+    };
+    for (seconds, long, compact) in [
+        (59, "now", "now"),
+        (60, "1 minute ago", "1m"),
+        (3599, "59 minutes ago", "59m"),
+        (3600, "1 hour ago", "1h"),
+        (86399, "23 hours ago", "23h"),
+        (86400, "1 day ago", "1d"),
+        (604799, "6 days ago", "6d"),
+        (604800, "1 week ago", "1w"),
+        (2591999, "4 weeks ago", "4w"),
+        (2592000, "1 month ago", "1mo"),
+        (31535999, "12 months ago", "12mo"),
+        (31536000, "1 year ago", "1y"),
+        (63072000, "2 years ago", "2y"),
+    ] {
+        let now = Timestamp::from_second(seconds).unwrap();
+        assert_eq!(
+            super::view::note_time(&note, now, |_| true),
+            long,
+            "{seconds}s"
+        );
+        assert_eq!(
+            super::view::note_time(&note, now, |_| false),
+            compact,
+            "{seconds}s"
+        );
+    }
 }
 
 #[test]
@@ -688,7 +730,10 @@ fn draft_changes_update_only_matching_rows_and_save_all_covers_inactive_notes()
         assert_eq!(bar.results.len(), 1);
         let summary = bar.summary(s.editor.read(cx).vault(), bar.results[0]);
         assert_eq!(summary.note.name, "My plan");
-        assert_eq!(super::view::note_time(&summary.note, initial), "20.10.2026");
+        assert_eq!(
+            super::view::note_time(&summary.note, initial, |_| false),
+            "20.10.2026"
+        );
         assert_eq!(summary.note.updated_at, initial);
         assert_eq!((summary.done, summary.total), (1, 1));
         assert_eq!(summary.excerpt, "Draft Alpha");
@@ -699,7 +744,10 @@ fn draft_changes_update_only_matching_rows_and_save_all_covers_inactive_notes()
         let bar = s.sidebar.as_ref().unwrap();
         assert!(bar.results.is_empty());
         let reverted = bar.summary(s.editor.read(cx).vault(), 0);
-        assert_eq!(super::view::note_time(&reverted.note, initial), "now");
+        assert_eq!(
+            super::view::note_time(&reverted.note, initial, |_| true),
+            "now"
+        );
     });
     shell.simulate_keystroke("cmd-shift-z");
     shell.update(|s, w, cx| {
@@ -888,13 +936,245 @@ fn enter_toggles_the_highlighted_folder_while_l_only_opens() -> std::io::Result<
         prefer_character_input: false,
     });
     assert!(shell.read(|s, _| s.sidebar.as_ref().unwrap().expanded.contains(Path::new(""))));
-    shell.simulate_keystroke("/");
+    shell.simulate_keystrokes("ctrl-l /");
+    assert!(shell.update(|s, w, cx| {
+        s.sidebar
+            .as_ref()
+            .unwrap()
+            .filter
+            .focus_handle(cx)
+            .is_focused(w)
+    }));
     shell.simulate_input("sort:date:asc");
     shell.simulate_keystrokes("ctrl-h l");
     shell.read(|s, cx| {
         let bar = s.sidebar.as_ref().unwrap();
         assert_eq!(bar.filter.read(cx).text(), "sort:date:asc");
     });
+    Ok(())
+}
+
+#[test]
+fn tree_search_previews_disclosure_and_repeats_accepted_queries() -> std::io::Result<()> {
+    use std::path::Path;
+
+    let root = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let dir = root.path().join("Vault");
+    fs::create_dir_all(dir.join("Archive/Inner/Trail"))?;
+    fs::create_dir_all(dir.join("Projects/Track"))?;
+    fs::create_dir_all(dir.join("Zoo/Trainer"))?;
+    for n in 0..40 {
+        fs::create_dir(dir.join(format!("Folder {n}")))?;
+    }
+    fs::write(dir.join("Home.md"), "Home")?;
+    let mut vault = Vault::with_cache(&dir, state.path())?;
+    vault.open_note("Home.md")?;
+    let mut app = TestApp::new();
+    app.update(super::super::bind_keys);
+    let mut shell = app.open_window(|w, cx| {
+        WritingWindow::with_layouts_and_settings(
+            vault,
+            "Home".into(),
+            |_| Ok(LayoutStore::new(state.path())),
+            state.path().join("settings.toml"),
+            w,
+            cx,
+        )
+    });
+    let check = |s: &mut WritingWindow,
+                 w: &mut gpui::Window,
+                 cx: &mut gpui::Context<WritingWindow>,
+                 status,
+                 cursor: &str,
+                 archive,
+                 projects| {
+        assert_eq!(s.vim_status(w, cx).as_deref(), Some(status));
+        let bar = s.sidebar.as_ref().unwrap();
+        assert!(bar.tree_focus.is_focused(w));
+        assert!(bar.folder_is_visible(Path::new(cursor)));
+        assert_eq!(bar.tree_cursor, Location::Folder(cursor.into()));
+        assert_eq!(bar.location, Location::Folder("".into()));
+        assert!(bar.expanded.contains(Path::new("")));
+        assert_eq!(bar.expanded.contains(Path::new("Archive")), archive);
+        assert_eq!(bar.expanded.contains(Path::new("Archive/Inner")), archive);
+        assert_eq!(bar.expanded.contains(Path::new("Projects")), projects);
+    };
+    let trail = "Archive/Inner/Trail";
+    let track = "Projects/Track";
+    let trainer = "Zoo/Trainer";
+    let normal = "TREE · NORMAL";
+    let visual = "TREE · VISUAL";
+    let offset = |s: &WritingWindow, _: &App| s.sidebar.as_ref().unwrap().folders.offset().y;
+    shell.simulate_keystrokes("ctrl-h ctrl-h v 2");
+    for (keys, status, cursor, archive, projects) in [
+        ("/", "TREE · NORMAL  /", "", false, false),
+        ("shift-t", "TREE · NORMAL  /T", trail, true, false),
+        ("r", "TREE · NORMAL  /Tr", trail, true, false),
+        ("a c", "TREE · NORMAL  /Trac", track, false, true),
+        ("z", "TREE · NORMAL  /Tracz", "", false, false),
+        ("backspace", "TREE · NORMAL  /Trac", track, false, true),
+        (
+            "backspace backspace backspace backspace",
+            "TREE · NORMAL  /",
+            "",
+            false,
+            false,
+        ),
+        ("t r a c", "TREE · NORMAL  /trac", track, false, true),
+        ("escape", normal, "", false, false),
+        ("/ t r a enter", normal, trail, true, false),
+        ("v 2 n", visual, track, true, true),
+        ("n", visual, trainer, true, true),
+        ("n", visual, trail, true, true),
+        ("shift-n", visual, trainer, true, true),
+        ("shift-n", visual, track, true, true),
+        ("shift-n", visual, trail, true, true),
+        ("escape", normal, trail, true, true),
+    ] {
+        shell.simulate_keystrokes(keys);
+        shell.update(|s, w, cx| check(s, w, cx, status, cursor, archive, projects));
+        if keys == "a c" {
+            app.advance_clock(std::time::Duration::from_millis(180));
+            shell.draw();
+            assert!(shell.read(offset) < gpui::px(0.));
+        }
+    }
+    shell.simulate_keystroke("l");
+    shell.read(|s, _| {
+        assert_eq!(
+            s.sidebar.as_ref().unwrap().location,
+            Location::Folder("Archive/Inner/Trail".into())
+        )
+    });
+    Ok(())
+}
+
+#[test]
+fn tree_search_takes_command_keys_as_text_and_cancels_on_blur() -> std::io::Result<()> {
+    use gpui::{MouseButton, point, px};
+    use std::path::Path;
+
+    let root = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let dir = root.path().join("Vault");
+    fs::create_dir_all(dir.join("Work/Team"))?;
+    fs::create_dir(dir.join("Zed"))?;
+    fs::write(dir.join("Home.md"), "Home")?;
+    let mut vault = Vault::with_cache(&dir, state.path())?;
+    vault.open_note("Home.md")?;
+    vault.edit("Draft")?;
+    let store = LayoutStore::new(state.path());
+    store.save(&[SavedLayout {
+        name: "Daily Review".into(),
+        query: "tag:review".into(),
+    }])?;
+    let mut app = TestApp::new();
+    app.update(super::super::bind_keys);
+    let mut shell = app.open_window(|w, cx| {
+        WritingWindow::with_layouts_and_settings(
+            vault,
+            "Home".into(),
+            |_| Ok(store),
+            state.path().join("settings.toml"),
+            w,
+            cx,
+        )
+    });
+    let width = shell.update(|_, w, cx| {
+        w.activate_window();
+        cx.set_reduce_motion(true);
+        w.viewport_size().width
+    });
+    shell.simulate_keystrokes("ctrl-h ctrl-h j d n d");
+    assert!(
+        !app.has_pending_prompt(),
+        "n must clear pending d without a match"
+    );
+    shell.simulate_keystrokes("escape k 3 shift-n j g n");
+    shell.read(|s, _| {
+        let bar = s.sidebar.as_ref().unwrap();
+        assert_eq!(bar.tree_cursor, Location::Folder("Work".into()));
+        assert!(!bar.tree_g);
+    });
+    shell.simulate_keystrokes("d /");
+    shell.simulate_keystrokes("j k h l g g shift-g d x v n 2 a r m space / shift-n");
+    assert!(!app.has_pending_prompt());
+    shell.update(|s, w, cx| {
+        assert_eq!(
+            s.vim_status(w, cx).as_deref(),
+            Some("TREE · NORMAL  /jkhlggGdxvn2arm /N")
+        );
+        let bar = s.sidebar.as_ref().unwrap();
+        assert!(!bar.tree_visual());
+        assert!(bar.tree_delete.is_none());
+        assert_eq!(bar.tree_cursor, Location::Folder("Work".into()));
+        assert!(bar.filter.read(cx).text().is_empty());
+    });
+    shell.simulate_keystrokes("escape / d a i l y");
+    shell.read(|s, _| assert_eq!(s.sidebar.as_ref().unwrap().tree_cursor, Location::Layout(0)));
+    shell.simulate_keystrokes("escape / v a u l t");
+    shell.read(|s, _| {
+        assert_eq!(
+            s.sidebar.as_ref().unwrap().tree_cursor,
+            Location::Folder("".into())
+        )
+    });
+    shell.simulate_keystrokes("escape / t r a s h");
+    shell.read(|s, _| {
+        assert_eq!(
+            s.sidebar.as_ref().unwrap().tree_cursor,
+            Location::Folder("Work".into())
+        )
+    });
+    shell.simulate_keystrokes("escape / t");
+    shell.read(|s, _| {
+        let bar = s.sidebar.as_ref().unwrap();
+        assert_eq!(bar.tree_cursor, Location::Folder("Work/Team".into()));
+        assert!(bar.expanded.contains(Path::new("Work")));
+    });
+    let chevron = point(width * super::view::NAVIGATION_WIDTH - px(15.), px(232.));
+    let work_expanded = |s: &WritingWindow, _: &App| {
+        s.sidebar
+            .as_ref()
+            .unwrap()
+            .expanded
+            .contains(Path::new("Work"))
+    };
+    for expanded in [false, true] {
+        shell.simulate_click(chevron, MouseButton::Left);
+        assert_eq!(shell.read(work_expanded), expanded);
+        shell.update(|s, w, cx| {
+            assert_eq!(s.vim_status(w, cx).as_deref(), Some("TREE · NORMAL  /t"))
+        });
+    }
+    shell.simulate_keystroke("escape");
+    assert!(
+        shell.read(work_expanded),
+        "manual expansion must survive Escape"
+    );
+    shell.simulate_click(chevron, MouseButton::Left);
+    shell.simulate_keystrokes("/ alt-o->ø alt-backspace");
+    shell.update(|s, w, cx| assert_eq!(s.vim_status(w, cx).as_deref(), Some("TREE · NORMAL  /ø")));
+    shell.simulate_keystrokes("backspace t cmd-s ctrl-l");
+    shell.draw();
+    let list_focused = shell.update(|s, w, _| s.sidebar.as_ref().unwrap().list_focus.is_focused(w));
+    assert_eq!(
+        (
+            fs::read_to_string(dir.join("Home.md"))?.as_str(),
+            list_focused
+        ),
+        ("Draft", true)
+    );
+    shell.simulate_keystroke("ctrl-h");
+    shell.update(|s, w, cx| {
+        assert_eq!(s.vim_status(w, cx).as_deref(), Some("TREE · NORMAL"));
+        let bar = s.sidebar.as_ref().unwrap();
+        assert_eq!(bar.tree_cursor, Location::Folder("Work".into()));
+        assert!(!bar.expanded.contains(Path::new("Work")));
+    });
+    shell.simulate_keystrokes("/ z backspace backspace");
+    shell.update(|s, w, cx| assert_eq!(s.vim_status(w, cx).as_deref(), Some("TREE · NORMAL")));
     Ok(())
 }
 

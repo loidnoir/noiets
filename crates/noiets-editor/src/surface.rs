@@ -44,6 +44,7 @@ pub(crate) struct Geometry {
     code_slide: code_slide::Frame,
     line_preview: code_slide::LinePreviewFrame,
     quote_preview: code_slide::LinePreviewFrame,
+    grid_preview: code_slide::LinePreviewFrame,
     link_hits: Vec<links::Hit>,
     task_hit_frame: Option<TaskHitFrame>,
     task_edit_byte: Option<usize>,
@@ -173,7 +174,7 @@ impl Geometry {
             rows = &rows[header.row_count..];
         }
         let local = position - self.body_origin();
-        let ix = rows.partition_point(|row| row.y + row.height <= local.y);
+        let ix = rows.partition_point(|row| row.y + self.grid_band(row).end <= local.y);
         if ix == rows.len() {
             return rows.last().map(|row| row.range.end);
         }
@@ -217,7 +218,10 @@ impl Geometry {
             }
             (self.origin.y + top, bottom - top)
         } else {
-            (self.body_origin().y + row.y, row.height)
+            (
+                self.body_origin().y + row.y + (self.grid_band(row).end - row.height) / 2.,
+                row.height,
+            )
         };
         Some(Bounds::new(
             point(self.origin.x + x, top),
@@ -1357,6 +1361,13 @@ impl Element for WritingSurface {
             reduce_motion,
             now,
         );
+        let grid_preview = editor.geometry.next_grid_preview(
+            &layout,
+            visible_y.clone(),
+            editing,
+            reduce_motion,
+            now,
+        );
         let quote_preview =
             editor
                 .geometry
@@ -1389,6 +1400,7 @@ impl Element for WritingSurface {
             code_slide,
             line_preview,
             quote_preview,
+            grid_preview,
             link_hits: Vec::new(),
             task_hit_frame: None,
             task_edit_byte: None,
@@ -1478,6 +1490,7 @@ impl Element for WritingSurface {
         if geometry.code_slide.animating()
             || geometry.line_preview.animating()
             || geometry.quote_preview.animating()
+            || geometry.grid_preview.animating()
             || (geometry
                 .layout
                 .as_ref()
@@ -1585,7 +1598,7 @@ fn paint_band(
     let viewport = window.content_mask().bounds;
     let top = viewport.top() - origin.y;
     let bottom = viewport.bottom() - origin.y;
-    let first = rows.partition_point(|row| row.y + row.height <= top);
+    let first = rows.partition_point(|row| row.y + geometry.grid_band(row).end <= top);
     let mut decorations = Vec::new();
     let mut previous = first.checked_sub(1).map(|index| &rows[index]);
     for row in &rows[first..] {
@@ -1607,19 +1620,29 @@ fn paint_band(
             quote_dx,
         );
         if let Some(grid) = &row.grid {
+            let progress = geometry.grid_preview.progress(&grid.range);
+            let preview = preview.with_grid_progress(progress);
+            let band = geometry.grid_band(row);
+            let dy = (band.end - row.height) / 2.;
             let mask = ContentMask {
-                bounds: Bounds::new(origin, size(layout.width, row.height)),
+                bounds: Bounds::new(origin, size(layout.width, band.end)),
             };
             let origin = origin - point(geometry.grid_offset(row), px(0.));
             window.with_content_mask(Some(mask), |window| {
-                if preview.shows_grid() {
-                    grid.paint(row, origin, layout.colors, window);
+                if progress > 0. {
+                    grid.paint(row, origin, band.clone(), progress, layout.colors, window);
                 }
-                preview.paint_inline_code(row, origin, layout.colors, window);
-                if let Some(bounds) = row.selection_bounds(origin, start..end, shift, quote_dx) {
+                let text = origin + point(px(0.), dy);
+                preview.paint_inline_code(row, text, layout.colors, window);
+                if !band.is_empty()
+                    && let Some(mut bounds) =
+                        row.selection_bounds(origin, start..end, shift, quote_dx)
+                {
+                    bounds.origin.y += band.start;
+                    bounds.size.height = band.end - band.start;
                     window.paint_quad(fill(bounds, rgb(layout.colors.selection)));
                 }
-                preview.text(row, origin, &layout.symbols, &mut decorations, window, cx);
+                preview.text(row, text, &layout.symbols, &mut decorations, window, cx);
             });
             continue;
         }
@@ -1663,6 +1686,7 @@ fn paint_band(
 
 pub(crate) struct Drag {
     origin: Option<Point<Pixels>>,
+    grid_header: Option<(Pixels, Pixels)>,
     link: Option<links::Press>,
 }
 
@@ -1670,8 +1694,21 @@ impl Drag {
     fn new(position: Point<Pixels>, shifted_preview: bool) -> Self {
         Self {
             origin: shifted_preview.then_some(position),
+            grid_header: None,
             link: None,
         }
+    }
+
+    fn grid_position(&mut self, mut position: Point<Pixels>, geometry: &Geometry) -> Point<Pixels> {
+        if let Some((press, center)) = self.grid_header {
+            let y = geometry.body_origin().y;
+            if (position.y - y - press).abs() <= px(2.) {
+                position.y = y + center;
+            } else {
+                self.grid_header = None;
+            }
+        }
+        position
     }
 
     fn update(&mut self, position: Point<Pixels>) -> bool {
@@ -1727,6 +1764,20 @@ impl Editor {
             return;
         }
         if let Some(index) = self.geometry.index_at(event.position) {
+            let row = self
+                .geometry
+                .layout
+                .as_ref()
+                .zip(self.geometry.row_at(index))
+                .map(|(layout, row)| &layout.rows[row]);
+            let grid_header = row
+                .filter(|row| self.geometry.grid_band(row).end > row.height)
+                .map(|row| {
+                    (
+                        event.position.y - self.geometry.body_origin().y,
+                        row.y + row.height / 2.,
+                    )
+                });
             if !event.modifiers.shift
                 && !event.modifiers.alt
                 && !event.first_mouse
@@ -1735,35 +1786,34 @@ impl Editor {
             {
                 self.drag = Some(Drag {
                     origin: Some(event.position),
+                    grid_header,
                     link: Some(links::Press::new(link, index, self)),
                 });
                 return;
             }
-            let shifted_hit = self
-                .geometry
-                .layout
-                .as_ref()
-                .zip(self.geometry.row_at(index))
-                .is_some_and(|(layout, row)| {
-                    let row = &layout.rows[row];
-                    !row.math.is_empty()
-                        || row.quote_offset_at(index, self.geometry.quote_offset(row)) != px(0.)
-                        || self.geometry.row_shift(row).is_some_and(|shift| {
-                            shift.offset_at(row, index) != px(0.)
-                                || shift.hits_widened_bullet_gap(
-                                    row,
-                                    index,
-                                    event.position.x - self.geometry.origin.x,
-                                )
-                        })
-                });
+            let shifted_hit = row.is_some_and(|row| {
+                !row.math.is_empty()
+                    || grid_header.is_some()
+                    || row.quote_offset_at(index, self.geometry.quote_offset(row)) != px(0.)
+                    || self.geometry.row_shift(row).is_some_and(|shift| {
+                        shift.offset_at(row, index) != px(0.)
+                            || shift.hits_widened_bullet_gap(
+                                row,
+                                index,
+                                event.position.x - self.geometry.origin.x,
+                            )
+                    })
+            });
             window.focus(&self.focus, cx);
             let in_header = self.geometry.pointer_in_header(event.position);
             let raw_end = in_header && self.unterminated_header_end(index);
-            self.drag = Some(Drag::new(
-                event.position,
-                shifted_hit || (in_header && self.geometry.header.targets_preview()),
-            ));
+            self.drag = Some(Drag {
+                grid_header,
+                ..Drag::new(
+                    event.position,
+                    shifted_hit || (in_header && self.geometry.header.targets_preview()),
+                )
+            });
             self.move_caret(index, event.modifiers.shift, raw_end, cx);
         }
     }
@@ -1817,7 +1867,9 @@ impl Editor {
             && self.geometry.matches_text(&self.display_text())
             && let Some(drag) = self.drag.as_mut()
             && drag.update(event.position)
-            && let Some(index) = self.geometry.index_near(event.position)
+            && let Some(index) = self
+                .geometry
+                .index_near(drag.grid_position(event.position, &self.geometry))
         {
             if let Some(press) = drag.link.take() {
                 if event.pressed_button != Some(MouseButton::Left) || !press.matches(self) {

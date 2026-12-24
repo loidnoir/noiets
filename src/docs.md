@@ -15,7 +15,7 @@ Select Search to search the vault, or a folder to filter its own notes. Combine 
 
 ## Writing
 
-Click Document header to edit YAML. Move out of it to fold it again. Click a checkbox to toggle a task. Move the caret into a quote, link, code block, table or formula to edit its Markdown. ⌥-click a link to edit it instead of following it.
+Click Header to edit YAML. Move out of it to fold it again. Click a checkbox to toggle a task. Move the caret into a quote, link, code block, table or formula to edit its Markdown. ⌥-click a link to edit it instead of following it.
 
 Choose File → Export as PDF… (⌥⇧⌘E) to export the current draft on white A4 pages without saving the note. The PDF omits the YAML header and uses only local images.
 
@@ -25,7 +25,7 @@ Use Toggle Vim in the command palette to switch between native typing and Vim. I
 
 - Ctrl-H and Ctrl-L move between the tree, notes and editor.
 - j and k move one displayed row. gg and G go to the beginning and end. k from the first body row opens the header.
-- Return toggles a folder or opens a note. l opens and h collapses. / focuses the filter.
+- Return toggles a folder or opens a note. l opens and h collapses. / searches folders and layouts in the tree (n and N repeat) and focuses the filter in the note list.
 - In the notes list, v selects a range. Move with j or k, then d to move the selection to Trash. dd targets the highlighted note.
 - In a table, Ctrl-H/J/K/L moves between cells and adds a row or column at an edge. Use Ctrl-W then h or l to change panes.
 
