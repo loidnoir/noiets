@@ -38,7 +38,7 @@ jobs:
       - name: Check formatting and run non-GPU tests
         run: |
           cargo fmt --all --check
-          cargo test --locked --workspace --lib --features gpui_platform/runtime_shaders -- --skip inline_code_fences_and_tables_share_the_same_blurred_fill
+          cargo test --locked --workspace --lib --features gpui_platform/runtime_shaders -- --skip code_and_headers_stay_solid_while_table_body_and_quotes_share_glass
           cargo test --locked -p noiets-core -p noiets-history -p noiets-store --tests
       - name: Build both macOS architectures
         run: |
