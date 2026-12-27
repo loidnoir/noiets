@@ -5,7 +5,7 @@ use std::{
 };
 
 use gpui::{prelude::*, *};
-use noiets_core::{NoteSummary, Vault};
+use noiets_core::{NoteSummary, TEMPLATES, Vault, is_template};
 use noiets_editor::{
     Editor,
     theme::{PROSE, Palette},
@@ -24,6 +24,7 @@ mod layout_ops;
 mod notes;
 mod operations;
 mod switching;
+mod templates;
 #[cfg(all(test, target_os = "macos"))]
 mod tests;
 mod trash;
@@ -33,6 +34,7 @@ mod vim;
 
 #[derive(Debug, PartialEq, Clone)]
 enum Location {
+    Templates,
     Trash,
     Folder(PathBuf),
     Search,
@@ -69,6 +71,7 @@ pub(super) struct Sidebar {
     pub(super) layouts: Vec<SavedLayout>,
     filter: Entity<Field>,
     completion: completion::Completion,
+    picker: Option<templates::Picker>,
     name: Entity<Field>,
     naming: bool,
     message: Option<String>,
@@ -120,14 +123,15 @@ impl Sidebar {
                     bar.refresh(this.editor.read(cx).vault(), field.read(cx).text());
                     cx.notify();
                 }
-                FieldEvent::Cancel => {
+                FieldEvent::Submit if bar.location == Location::Search => {}
+                FieldEvent::Cancel | FieldEvent::Submit => {
                     if this.editor.read(cx).vim_enabled() {
                         bar.focus_list(window, cx);
                     } else {
                         window.focus(&this.content_focus(cx), cx);
+                        cx.notify();
                     }
                 }
-                FieldEvent::Submit => {}
             }
         })
         .detach();
@@ -139,6 +143,11 @@ impl Sidebar {
         .detach();
         let editor = editor.read(cx);
         let vault = editor.vault();
+        let location = if folder == Path::new(TEMPLATES) {
+            Location::Templates
+        } else {
+            Location::Folder(folder.clone())
+        };
         let mut bar = Self {
             visible: true,
             slide: None,
@@ -148,7 +157,7 @@ impl Sidebar {
             notes: UniformListScrollHandle::new(),
             tree_focus: cx.focus_handle(),
             list_focus: cx.focus_handle(),
-            tree_cursor: Location::Folder(folder.clone()),
+            tree_cursor: location.clone(),
             tree_anchor: None,
             tree_delete: None,
             tree_count: 0,
@@ -157,12 +166,13 @@ impl Sidebar {
             tree_search_query: String::new(),
             note_cursor: None,
             note_keys: Default::default(),
-            location: Location::Folder(folder),
+            location,
             trash: trash::Collection::default(),
             store,
             layouts,
             filter,
             completion,
+            picker: None,
             name,
             naming: false,
             message,
@@ -284,6 +294,9 @@ impl Sidebar {
 
     fn matches(&self, vault: &Vault, ix: usize, query: &Query) -> bool {
         let item = self.summary(vault, ix);
+        if is_template(&item.note.path) != (self.location == Location::Templates) {
+            return false;
+        }
         if let Location::Folder(folder) = &self.location
             && item.note.path.parent() != Some(folder)
         {
@@ -371,12 +384,13 @@ impl WritingWindow {
         let Some(bar) = self.sidebar.as_ref() else {
             return;
         };
-        let focus = if matches!(bar.location, Location::Folder(_)) {
-            self.editor.focus_handle(cx)
-        } else {
-            bar.filter.focus_handle(cx)
-        };
-        window.focus(&focus, cx);
+        match bar.location {
+            Location::Search => window.focus(&bar.filter.focus_handle(cx), cx),
+            Location::Folder(_) => window.focus(&self.content_focus(cx), cx),
+            Location::Templates | Location::Trash | Location::Layout(_) => {
+                self.focus_destination(window, cx)
+            }
+        }
     }
 
     fn set_location(&mut self, location: Location, cx: &mut Context<Self>) {
@@ -390,6 +404,7 @@ impl WritingWindow {
         let vault = self.editor.read(cx).vault();
         bar.cancel_tree_search(vault, cx);
         bar.cancel_tree_operator();
+        bar.picker = None;
         bar.tree_cursor = location.clone();
         if let Location::Folder(path) = &location {
             let open = !toggle || !bar.expanded.contains(path);
@@ -465,7 +480,12 @@ impl WritingWindow {
         for folder in parent.ancestors().skip(1) {
             bar.set_folder_expanded(folder, true, vault, cx);
         }
-        self.set_location(Location::Folder(parent.to_owned()), cx);
+        let destination = if is_template(path) {
+            Location::Templates
+        } else {
+            Location::Folder(parent.to_owned())
+        };
+        self.set_location(destination, cx);
         let bar = self.sidebar.as_ref().unwrap();
         bar.reveal_tree_cursor();
         if let Some(row) = bar.results.iter().position(|&ix| Some(ix) == bar.active) {
@@ -527,7 +547,9 @@ impl WritingWindow {
                 bar.layouts = layouts;
                 bar.location = Location::Layout(index);
                 bar.tree_cursor = bar.location.clone();
-                self.cancel_layout(window, cx);
+                bar.naming = false;
+                bar.message = None;
+                self.focus_destination(window, cx);
             }
             Err(e) => {
                 bar.message = Some(format!("Cannot save layout: {e}"));
@@ -541,14 +563,8 @@ pub(super) fn tag_color(tag: &str, colors: Palette) -> Hsla {
     let hash = tag.to_lowercase().bytes().fold(0u64, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x9e37_79b9_7f4a_7c15)
     });
-    let hue = hash as f32 / u64::MAX as f32;
-    let pure = hsla(hue, 1., 0.5, 1.).to_rgb();
-    let brightness = 0.21 * pure.r + 0.72 * pure.g + 0.07 * pure.b;
-    if Hsla::from(rgb(colors.bg)).l < 0.5 {
-        hsla(hue, 0.82, 0.95 - 0.21 * brightness, 1.)
-    } else {
-        hsla(hue, 0.72, 0.35 - 0.21 * brightness, 1.)
-    }
+    let index = (hash >> 61) as usize;
+    rgb(colors.category[index]).into()
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -634,16 +650,22 @@ impl Query {
 
     fn matches(&self, item: &NoteSummary, body: &OnceCell<String>) -> bool {
         let note = &item.note;
+        let title_matches = |text: &str| {
+            note.name.to_lowercase().contains(text)
+                || is_template(&note.path)
+                    && templates::template_name(&note.path)
+                        .to_lowercase()
+                        .contains(text)
+        };
         self.terms.iter().all(|term| match term.split_once(':') {
             Some(("tag", tag)) => note.tags.iter().any(|t| t.to_lowercase() == tag),
-            Some(("title", text)) => note.name.to_lowercase().contains(text),
+            Some(("title", text)) => title_matches(text),
             Some(("folder", folder)) => {
                 let path = note.path.parent().unwrap_or(Path::new(""));
                 Self::matches_folder(&path.to_string_lossy().to_lowercase(), folder)
             }
             _ => {
-                note.name.to_lowercase().contains(term)
-                    || body.get_or_init(|| item.body.to_lowercase()).contains(term)
+                title_matches(term) || body.get_or_init(|| item.body.to_lowercase()).contains(term)
             }
         })
     }

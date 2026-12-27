@@ -110,7 +110,15 @@ fn reads_local_paths_in_order_and_uses_fresh_context_after_relocation() -> io::R
     assert_ne!(moved, source);
     assert_eq!(moved.read(map)?, b"vault relative");
     assert_eq!(moved.read(".cache/image.png")?, b"vault cache");
+    vault.create_template()?;
+    let template = vault.image_source().unwrap();
+    fs::write(root.path().join(".templates/Map é #1.JPG"), "hidden")?;
+    assert_eq!(template.read(map)?, b"vault relative");
+    assert_eq!(template.read(".cache/image.png")?, b"vault cache");
+    assert!(template.read(&format!(".templates/{map}")).is_err());
+    assert!(template.read(&format!("../{map}")).is_err());
     fs::remove_file(root.path().join("Map é #1.JPG"))?;
+    assert_eq!(template.read(map)?, b"assets");
     assert_eq!(moved.read(map)?, b"assets");
     assert!(moved.read("./Map%20%C3%A9%20%231.JPG").is_err());
     Ok(())

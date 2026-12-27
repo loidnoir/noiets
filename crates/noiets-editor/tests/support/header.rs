@@ -228,20 +228,9 @@ fn run_note(app: &mut HeadlessAppContext, source: &str, header_rows: usize) -> R
             .map(|&(_, value)| value)
             .max_by_key(|value| value.abs_diff(background))
     };
-    let icon = strongest(0..12);
-    let text = strongest(18..110);
-    assert!(icon.is_some(), "the folded header must start with its icon");
     assert!(
-        strongest(12..17).is_none(),
-        "the icon must stand apart from the label"
-    );
-    assert!(
-        text.is_some() && ink.iter().all(|&(x, _)| x < 110),
-        "the folded label must be the short Header... text"
-    );
-    assert!(
-        icon.unwrap().abs_diff(text.unwrap()) <= 24,
-        "the icon must share the label's ink"
+        strongest(0..5).is_some() && strongest(110..145).is_some() && strongest(145..200).is_none(),
+        "the folded Document header label must start at the writing gutter"
     );
     if header_rows == 6 {
         capture(app, "header-closed.png")?;
@@ -340,7 +329,7 @@ fn run_note(app: &mut HeadlessAppContext, source: &str, header_rows: usize) -> R
     })?;
     assert!(
         selection(app)?.start < start,
-        "clicking the folded Header... row must enter the real header"
+        "clicking the folded Document header row must enter the real header"
     );
     draw(app, 0)?;
     assert_eq!(draw(app, 300)?.top(), raw.top());

@@ -43,6 +43,37 @@ pub(crate) fn note_path(root: &Path, relative: &Path) -> io::Result<PathBuf> {
     }
 }
 
+pub(super) fn copy_file_metadata(
+    original: &fs::File,
+    attrs: &fs::Metadata,
+    replacement: &fs::File,
+) -> io::Result<()> {
+    #[cfg(not(unix))]
+    let _ = original;
+    #[cfg(unix)]
+    {
+        use xattr::FileExt;
+        match original.list_xattr() {
+            Ok(names) => {
+                for name in names {
+                    if let Some(value) = original.get_xattr(&name)? {
+                        replacement.set_xattr(&name, &value)?;
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => (),
+            Err(e) => return Err(e),
+        }
+    }
+    replacement.set_permissions(attrs.permissions())?;
+    #[cfg(target_vendor = "apple")]
+    if let Ok(created) = attrs.created() {
+        use std::os::darwin::fs::FileTimesExt;
+        replacement.set_times(fs::FileTimes::new().set_created(created))?;
+    }
+    Ok(())
+}
+
 pub(crate) fn write_note(
     path: &Path,
     text: &str,
@@ -66,28 +97,7 @@ pub(crate) fn write_note(
         if !unchanged(&original.metadata()?) {
             return Err(io::Error::other("note was replaced on disk since opening"));
         }
-        #[cfg(unix)]
-        {
-            use xattr::FileExt;
-            match original.list_xattr() {
-                Ok(names) => {
-                    for name in names {
-                        if let Some(value) = original.get_xattr(&name)? {
-                            temp.as_file().set_xattr(name, &value)?;
-                        }
-                    }
-                }
-                Err(e) if e.kind() == io::ErrorKind::Unsupported => (),
-                Err(e) => return Err(e),
-            }
-        }
-        temp.as_file().set_permissions(attrs.permissions())?;
-        #[cfg(target_vendor = "apple")]
-        if let Ok(created) = attrs.created() {
-            use std::os::darwin::fs::FileTimesExt;
-            temp.as_file()
-                .set_times(fs::FileTimes::new().set_created(created))?;
-        }
+        copy_file_metadata(&original, &attrs, temp.as_file())?;
         temp.as_file().sync_all()?;
         let mut disk = Vec::new();
         original.read_to_end(&mut disk)?;

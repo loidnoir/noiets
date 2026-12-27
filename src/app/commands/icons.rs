@@ -11,6 +11,7 @@ pub(super) fn item(target: &Target, palette: Palette) -> Option<Svg> {
     use Command::*;
     let data: &[u8] = match target {
         Target::Command(Note) => include_bytes!("../../../assets/icons/AddDocument.svg"),
+        Target::Command(NoteFromTemplate) => include_bytes!("../../../assets/icons/Template.svg"),
         Target::Command(Folder) => include_bytes!("../../../assets/icons/AddFolder.svg"),
         Target::Command(OpenTrash | TrashNote) => {
             include_bytes!("../../../assets/icons/Trash.svg")

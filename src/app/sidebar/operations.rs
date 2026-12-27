@@ -51,6 +51,9 @@ impl WritingWindow {
             return;
         }
         let moving = key.key == "m";
+        if moving && !tree && bar.location == Location::Templates {
+            return;
+        }
         let paths = if tree {
             if let Location::Layout(index) = bar.tree_cursor
                 && !bar.tree_visual()
@@ -184,11 +187,7 @@ impl WritingWindow {
                 }
             }
         });
-        let editor = self.editor.read(cx);
         if let Some(path) = last.as_deref() {
-            let vault = editor.vault();
-            self.title = crate::app::open_vault::initial_title(vault);
-            window.set_window_title(&self.title);
             if folders {
                 bar.tree_cursor = Location::Folder(path.to_owned());
             } else if let Location::Folder(folder) = &mut bar.location
@@ -196,14 +195,18 @@ impl WritingWindow {
                 && parent != folder
             {
                 *folder = parent.to_owned();
+                bar.filter.update(cx, |field, cx| field.set_text("", cx));
                 bar.tree_cursor = bar.location.clone();
             }
+            let vault = self.editor.read(cx).vault();
+            self.title = crate::app::open_vault::initial_title(vault);
+            window.set_window_title(&self.title);
             for parent in path.ancestors().skip(1) {
                 bar.set_folder_expanded(parent, true, vault, cx);
             }
             bar.reveal_tree_cursor();
         }
-        bar.refresh_paths(editor, last.as_deref(), cx);
+        bar.refresh_paths(self.editor.read(cx), last.as_deref(), cx);
         if stopped.is_some() {
             bar.message = stopped;
         } else if let Some(first) = failures.first() {

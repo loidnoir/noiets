@@ -7,12 +7,14 @@ mod metadata;
 mod native_fs;
 mod storage;
 mod summary;
+mod templates;
 mod trash;
 
 pub use frontmatter::{frontmatter_range, frontmatter_tags};
 pub use images::ImageSource;
 pub use metadata::Note;
 pub use summary::NoteSummary;
+pub use templates::{TEMPLATES, is_template};
 pub use trash::{PartialRelocation, TrashEntry, TrashTarget};
 
 use index::Index;
@@ -228,6 +230,7 @@ impl Vault {
         if let Some(dir) = cache_dir.as_deref()
             && let Some(store) = Self::cache_store(&vault.root, dir)
             && let Ok(Some(path)) = store.last_note()
+            && !is_template(&path)
         {
             let _ = vault.open_note(path);
         }
@@ -300,14 +303,15 @@ impl Vault {
                     }
                 }
             }
+            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+            listed.extend(templates::native::scan(&self.root)?);
             folders.sort_unstable();
             listed.sort_unstable_by(|(left, _), (right, _)| left.note.path.cmp(&right.note.path));
         }
-        let verified = self
-            .index
-            .replace_all(listed.iter().map(|(summary, _)| &summary.note), || {
-                verify(&self.drafts)
-            })?;
+        let notes = listed
+            .iter()
+            .filter_map(|(summary, _)| (!is_template(&summary.note.path)).then_some(&summary.note));
+        let verified = self.index.replace_all(notes, || verify(&self.drafts))?;
         self.folders = folders;
         (self.summaries, self.summary_identities) = listed.into_iter().unzip();
         Ok(verified)
@@ -458,14 +462,16 @@ impl Vault {
     pub fn open_note(&mut self, path: impl AsRef<Path>) -> io::Result<&str> {
         let normalized: PathBuf = path.as_ref().components().collect();
         let path = normalized.as_path();
+        let template = is_template(path);
+        if self.is_single_file() && template {
+            return Err(io::ErrorKind::Unsupported.into());
+        }
         let draft = self.drafts.get(path);
         if !draft.is_some_and(Draft::is_dirty) {
             let (saved, summary, identity) = read_note(&self.root, path)?;
-            if let Some(draft) = self
-                .drafts
-                .get_mut(path)
-                .filter(|draft| draft.saved == saved)
-            {
+            if let Some(draft) = self.drafts.get_mut(path).filter(|draft| {
+                draft.saved == saved && (!template || draft.identity.same_file(identity))
+            }) {
                 if draft.identity.same_file(identity) {
                     draft.identity = identity;
                 }
@@ -493,7 +499,8 @@ impl Vault {
                 self.drafts.remove(&prev);
             }
         }
-        if let Some(dir) = self.cache_dir.as_deref()
+        if !is_template(path)
+            && let Some(dir) = self.cache_dir.as_deref()
             && let Some(store) = Self::cache_store(&self.root, dir)
         {
             let _ = store.set_last_note(path);
@@ -582,9 +589,18 @@ impl Vault {
         if !draft.is_dirty() {
             return Ok(());
         }
-        let destination = storage::note_path(&self.root, path)?;
         let text = draft.history.text();
-        let file = storage::write_note(&destination, text, Some((&draft.saved, draft.identity)))?;
+        let file = if is_template(path) {
+            #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+            {
+                templates::native::write(&self.root, path, text, &draft.saved, draft.identity)?
+            }
+            #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+            return Err(io::ErrorKind::Unsupported.into());
+        } else {
+            let destination = storage::note_path(&self.root, path)?;
+            storage::write_note(&destination, text, Some((&draft.saved, draft.identity)))?
+        };
         draft.saved = text.to_owned();
         self.index_saved(path, &file)
     }
@@ -617,9 +633,22 @@ impl Vault {
         let draft = self.drafts.get_mut(path).unwrap();
         draft.identity = identity;
         let summary = NoteSummary::extract(path, &draft.saved, &attrs).map_err(index_error)?;
-        let indexed = self.index.upsert(&summary.note);
+        self.record_saved_summary(summary, identity)
+            .map_err(index_error)
+    }
+
+    fn record_saved_summary(
+        &mut self,
+        summary: NoteSummary,
+        identity: NoteIdentity,
+    ) -> io::Result<()> {
+        let indexed = if is_template(&summary.note.path) {
+            Ok(())
+        } else {
+            self.index.upsert(&summary.note)
+        };
         self.update_summary(summary, identity);
-        indexed.map_err(index_error)
+        indexed
     }
 
     fn summary_position(&self, path: &Path) -> Result<usize, usize> {
@@ -642,10 +671,20 @@ impl Vault {
 }
 
 fn read_note(root: &Path, path: &Path) -> io::Result<(String, NoteSummary, NoteIdentity)> {
-    let mut file = File::open(storage::note_path(root, path)?)?;
-    let attrs = file.metadata()?;
-    let mut saved = String::new();
-    file.read_to_string(&mut saved)?;
+    let (saved, attrs) = if is_template(path) {
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        {
+            templates::native::read(root, path)?
+        }
+        #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+        return Err(io::ErrorKind::Unsupported.into());
+    } else {
+        let mut file = File::open(storage::note_path(root, path)?)?;
+        let attrs = file.metadata()?;
+        let mut saved = String::new();
+        file.read_to_string(&mut saved)?;
+        (saved, attrs)
+    };
     let summary = NoteSummary::extract(path, &saved, &attrs)?;
     Ok((saved, summary, NoteIdentity::from_metadata(&attrs)))
 }

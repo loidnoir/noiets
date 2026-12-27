@@ -55,7 +55,8 @@ fn note_path(vault: &Vault, destination: &str) -> Option<PathBuf> {
             _ => return None,
         }
     }
-    (path != current && vault.summary_index(&path).is_some()).then_some(path)
+    (path != current && !noiets_core::is_template(&path) && vault.summary_index(&path).is_some())
+        .then_some(path)
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -173,6 +174,8 @@ mod tests {
         let outside = root.path().join("Outside.md");
         fs::create_dir(&dir)?;
         fs::write(dir.join(source), "Original")?;
+        fs::create_dir(dir.join(".templates"))?;
+        fs::write(dir.join(".templates/Brief.md"), "Template")?;
         fs::write(&target, "Other")?;
         fs::write(&outside, "Outside")?;
         let mut vault = Vault::with_cache(&dir, root.path().join("Cache"))?;
@@ -195,6 +198,7 @@ mod tests {
             "Other.md",
             "Missing.md",
             "Unindexed.md",
+            ".templates/Brief.md",
             "../Outside.md",
             "%2e%2e/Outside.md",
             "/Writing.md",

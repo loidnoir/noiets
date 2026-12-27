@@ -1,7 +1,7 @@
 use super::{Sidebar, WritingWindow, sidebar::destinations::Destination, vim::ShellKey};
 use crate::field::{Field, FieldEvent, single_line};
 use gpui::{prelude::*, *};
-use noiets_core::TrashTarget;
+use noiets_core::{TEMPLATES, TrashTarget};
 use noiets_editor::theme::Palette;
 use noiets_store::Settings;
 use std::path::Path;
@@ -15,6 +15,7 @@ mod tests;
 pub(super) enum Command {
     Note,
     Folder,
+    NoteFromTemplate,
     OpenTrash,
     Sidebar,
     Transparency,
@@ -36,6 +37,7 @@ impl Command {
         match self {
             Self::Note => "Add Note",
             Self::Folder => "Add Folder",
+            Self::NoteFromTemplate => "Add Note from Template",
             Self::Sidebar => "Toggle Sidebar",
             Self::Transparency => "Toggle transparency",
             Self::Reveal => "Reveal in Finder",
@@ -111,13 +113,19 @@ pub(super) struct Panel {
 }
 
 impl WritingWindow {
-    fn enabled_commands(&self, cx: &App) -> impl Iterator<Item = Command> + use<> {
+    fn enabled_commands(
+        &self,
+        focus: Option<&FocusHandle>,
+        cx: &App,
+    ) -> impl Iterator<Item = Command> + use<> {
         let sidebar = self.sidebar.is_some();
+        let templates = self.creation_parent(focus) == Some(Path::new(TEMPLATES));
         let preview = self.sidebar.as_ref().is_some_and(Sidebar::previewing);
         let note = !preview && self.editor.read(cx).vault().current_path().is_some();
         [
             sidebar.then_some(Command::Note),
-            sidebar.then_some(Command::Folder),
+            (sidebar && !templates).then_some(Command::Folder),
+            (sidebar && !templates).then_some(Command::NoteFromTemplate),
             sidebar.then_some(Command::OpenTrash),
             sidebar.then_some(Command::Sidebar),
             Some(Command::Transparency),
@@ -134,12 +142,18 @@ impl WritingWindow {
         .flatten()
     }
 
-    fn palette_rows(&self, quick: bool, query: &str, cx: &App) -> Vec<Item> {
+    fn palette_rows(
+        &self,
+        quick: bool,
+        query: &str,
+        focus: Option<&FocusHandle>,
+        cx: &App,
+    ) -> Vec<Item> {
         let query = query.trim();
         if !quick && !query.starts_with('#') {
             let query = query.to_lowercase();
             return self
-                .enabled_commands(cx)
+                .enabled_commands(focus, cx)
                 .filter(|c| c.matches(&query))
                 .map(|c| Item {
                     title: c.label().into(),
@@ -275,9 +289,15 @@ impl WritingWindow {
         );
     }
 
-    fn panel_rows(&self, mode: &Mode, query: &str, cx: &App) -> Vec<Item> {
+    fn panel_rows(
+        &self,
+        mode: &Mode,
+        query: &str,
+        focus: Option<&FocusHandle>,
+        cx: &App,
+    ) -> Vec<Item> {
         match mode {
-            Mode::Palette { quick } => self.palette_rows(*quick, query, cx),
+            Mode::Palette { quick } => self.palette_rows(*quick, query, focus, cx),
             Mode::Move { folders, .. } => {
                 let vault = self.editor.read(cx).vault();
                 let root = vault
@@ -319,6 +339,7 @@ impl WritingWindow {
         }
         self.dismiss_context_menu(window, cx);
         self.dismiss_commands(window, cx);
+        self.dismiss_template_picker(window, cx);
         let field = cx.new(|cx| Field::new(placeholder, cx).with_font_size(px(17.)));
         if !initial.is_empty() {
             field.update(cx, |field, cx| {
@@ -333,7 +354,12 @@ impl WritingWindow {
             };
             match event {
                 FieldEvent::Changed if !matches!(panel.mode, Mode::Rename { .. }) => {
-                    let rows = this.panel_rows(&panel.mode, field.read(cx).text(), cx);
+                    let rows = this.panel_rows(
+                        &panel.mode,
+                        field.read(cx).text(),
+                        panel.previous.as_ref(),
+                        cx,
+                    );
                     let panel = this.commands.as_mut().unwrap();
                     panel.rows = rows;
                     panel.cursor = 0;
@@ -350,11 +376,12 @@ impl WritingWindow {
             this.commands = None;
             cx.notify();
         });
+        let previous = window.focused(cx);
         self.commands = Some(Panel {
             field,
-            rows: self.panel_rows(&mode, "", cx),
+            rows: self.panel_rows(&mode, "", previous.as_ref(), cx),
             mode,
-            previous: window.focused(cx),
+            previous,
             cursor: 0,
             scroll: ScrollHandle::new(),
             _blur: blur,
@@ -429,7 +456,18 @@ impl WritingWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.prompting || !self.enabled_commands(cx).any(|enabled| command == enabled) {
+        if self.prompting {
+            return;
+        }
+        let focus = self
+            .commands
+            .as_ref()
+            .and_then(|panel| panel.previous.clone())
+            .or_else(|| window.focused(cx));
+        if !self
+            .enabled_commands(focus.as_ref(), cx)
+            .any(|enabled| command == enabled)
+        {
             return;
         }
         self.dismiss_context_menu(window, cx);
@@ -437,6 +475,12 @@ impl WritingWindow {
         match command {
             Command::Note => self.add_note(window, cx),
             Command::Folder => self.add_folder(window, cx),
+            Command::NoteFromTemplate => {
+                let parent = self
+                    .creation_parent(focus.as_ref())
+                    .unwrap_or(Path::new(""));
+                self.pick_template(parent.to_owned(), window, cx);
+            }
             Command::Transparency => self.toggle_transparency(window, cx),
             Command::Reveal => {
                 let vault = self.editor.read(cx).vault();

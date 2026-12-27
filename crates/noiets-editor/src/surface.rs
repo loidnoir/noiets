@@ -1619,6 +1619,18 @@ fn paint_band(
             &geometry.code_slide,
             quote_dx,
         );
+        let colors = layout.colors;
+        let selection_fill = if colors.selection == colors.table_bg
+            && (row.grid.is_some()
+                || row
+                    .preview
+                    .as_ref()
+                    .is_some_and(|p| p.code_group().is_some()))
+        {
+            rgb(colors.selection).blend(rgb(colors.heading).opacity(0.18))
+        } else {
+            rgb(colors.selection)
+        };
         if let Some(grid) = &row.grid {
             let progress = geometry.grid_preview.progress(&grid.range);
             let preview = preview.with_grid_progress(progress);
@@ -1640,7 +1652,7 @@ fn paint_band(
                 {
                     bounds.origin.y += band.start;
                     bounds.size.height = band.end - band.start;
-                    window.paint_quad(fill(bounds, rgb(layout.colors.selection)));
+                    window.paint_quad(fill(bounds, selection_fill));
                 }
                 preview.text(row, text, &layout.symbols, &mut decorations, window, cx);
             });
@@ -1659,7 +1671,7 @@ fn paint_band(
         if row.y < bottom
             && let Some(bounds) = row.selection_bounds(origin, start..end, shift, quote_dx)
         {
-            window.paint_quad(fill(bounds, rgb(layout.colors.selection)));
+            window.paint_quad(fill(bounds, selection_fill));
         }
         if let Some(guides) = guides {
             guides.paint(
@@ -1918,6 +1930,12 @@ impl Render for Editor {
             }),
             cx,
         ));
+        let standalone = window.root::<Self>().flatten().is_some();
+        let top = if standalone || self.vault().is_single_file() {
+            Metrics::TOP
+        } else {
+            4.
+        };
         let scroll = div()
             .id("writing-scroll")
             .w_full()
@@ -1946,7 +1964,8 @@ impl Render for Editor {
                 div()
                     .w_full()
                     .px(px(Metrics::GUTTER))
-                    .py(px(Metrics::TOP))
+                    .pt(px(top))
+                    .pb(px(Metrics::TOP))
                     .child(page),
             );
         let mut root: Div = div()
@@ -1954,9 +1973,7 @@ impl Render for Editor {
             .flex_col()
             .size_full()
             .min_h(px(0.))
-            .when(window.root::<Self>().flatten().is_some(), |root| {
-                root.bg(rgb(colors.bg))
-            })
+            .when(standalone, |root| root.bg(rgb(colors.bg)))
             .font_family(PROSE)
             .child(scroll);
         if let Some(status) = &self.status {
@@ -2005,8 +2022,8 @@ mod tests {
         let from = source.find('雪').unwrap();
         let marked = from..from + '雪'.len_utf8();
         for (colors, string, comment) in [
-            (crate::theme::KODA_GLADE, 0x448c27, 0x696969),
-            (crate::theme::KODA_MOSS, 0x95cb82, 0x707070),
+            (crate::theme::KODA_GLADE, 0x448c27, 0x52555e),
+            (crate::theme::KODA_MOSS, 0x95cb82, 0x6e7075),
         ] {
             let runs = text_runs(line, 0..line.range.len(), Some(&marked), colors);
             let mut offset = line.range.start;

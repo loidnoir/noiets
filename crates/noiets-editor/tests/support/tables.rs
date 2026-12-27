@@ -150,9 +150,16 @@ pub(super) fn run(app: &mut HeadlessAppContext) -> Result<()> {
         let span = pixel(first.left() + px(8.))..pixel(first.left() + px(50.));
         let window_fill = preview[(0, 0)].0;
         let header_fill = preview[(span.start, pixel(separator_top + px(1.)))].0;
-        if palette == theme::KODA_MOSS {
-            assert_eq!(header_fill, [0x1e, 0x1f, 0x21, 255], "dark table header");
-        }
+        let inset = if palette == theme::KODA_MOSS {
+            0x1d
+        } else {
+            0xec
+        };
+        assert_eq!(
+            header_fill,
+            [inset, inset, inset, 255],
+            "{name} table header"
+        );
         let border_rows = (pixel(separator_top - px(3.))..pixel(first_body.top()))
             .filter(|&y| {
                 span.clone().all(|x| {

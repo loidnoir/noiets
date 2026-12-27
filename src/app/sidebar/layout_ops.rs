@@ -160,7 +160,7 @@ impl WritingWindow {
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::{LayoutStore, Location, SavedLayout, Vault, WritingWindow};
-    use gpui::{Focusable, MouseButton, TestApp, point, px};
+    use gpui::{MouseButton, TestApp, point, px};
     use std::{fs, io};
 
     #[test]
@@ -221,7 +221,7 @@ mod tests {
             assert_eq!(bar.location, Location::Layout(0));
             assert_eq!(bar.tree_cursor, Location::Layout(0));
             assert_eq!(bar.filter.read(cx).text(), "home");
-            assert!(bar.filter.focus_handle(cx).is_focused(w));
+            assert!(bar.list_focus.is_focused(w));
             s.request_delete_layout(0, w, cx);
         });
         assert!(app.has_pending_prompt());

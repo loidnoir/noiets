@@ -1,8 +1,37 @@
 use super::{Settings, WritingWindow};
-use gpui::{EntityInputHandler, MouseButton, TestApp, point, px};
+use gpui::{EntityInputHandler, Focusable, MouseButton, TestApp, point, px};
 use noiets_core::Vault;
 use noiets_store::{LayoutStore, SavedLayout};
 use std::{fs, io, path::Path};
+
+#[test]
+fn escaping_the_palette_opened_over_the_template_picker_returns_to_the_editor() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    fs::write(root.path().join("Home.md"), "Home")?;
+    let mut vault = Vault::with_cache(root.path(), state.path())?;
+    vault.open_note("Home.md")?;
+    let mut app = TestApp::new();
+    app.update(super::super::bind_keys);
+    let mut shell = app.open_window(|w, cx| {
+        WritingWindow::with_layouts(
+            vault,
+            "Home".into(),
+            |_| Ok(LayoutStore::new(state.path())),
+            w,
+            cx,
+        )
+    });
+    shell.update(|s, w, cx| {
+        s.pick_template(Default::default(), w, cx);
+        assert!(!s.editor.focus_handle(cx).is_focused(w));
+    });
+    shell.simulate_keystroke("cmd-p");
+    assert!(shell.read(|s, _| s.commands.is_some()));
+    shell.simulate_keystroke("escape");
+    shell.update(|s, w, cx| assert!(s.editor.focus_handle(cx).is_focused(w)));
+    Ok(())
+}
 
 #[test]
 fn panel_order_selection_aliases_cancel_and_shortcuts() -> io::Result<()> {
@@ -34,12 +63,13 @@ fn panel_order_selection_aliases_cancel_and_shortcuts() -> io::Result<()> {
             panel
                 .rows
                 .iter()
-                .take(8)
+                .take(9)
                 .map(|item| item.title.as_str())
                 .collect::<Vec<_>>(),
             [
                 "Add Note",
                 "Add Folder",
+                "Add Note from Template",
                 "Open Trash",
                 "Toggle Sidebar",
                 "Toggle transparency",
@@ -68,7 +98,7 @@ fn panel_order_selection_aliases_cancel_and_shortcuts() -> io::Result<()> {
     app.simulate_prompt_answer("Discard");
     app.run_until_parked();
     assert!(dir.join("Untitled.md").is_file());
-    shell.simulate_keystrokes("i x escape cmd-p a d d down enter");
+    shell.simulate_keystrokes("escape i x escape cmd-p a d d down enter");
     assert!(dir.join("Untitled Folder 2").is_dir());
     shell.simulate_keystrokes("cmd-p d o c s enter");
     assert_eq!(app.windows().len(), 2);
@@ -372,6 +402,87 @@ fn move_picker_excludes_selected_subtrees_and_chooses_full_paths() -> io::Result
     assert!(shell.read(|s, _| s.commands.is_none()));
     assert!(dir.join("Work/Inside/Art/Inside").is_dir());
     assert!(!dir.join("Art").exists());
+    Ok(())
+}
+
+#[test]
+fn new_note_and_template_prompt_replace_the_filename_stem() -> io::Result<()> {
+    let root = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    let dir = root.path();
+    fs::write(dir.join("Occupied.md"), "existing")?;
+    let vault = Vault::with_cache(dir, state.path())?;
+    let mut app = TestApp::new();
+    app.update(super::super::bind_keys);
+    let mut shell = app.open_window(|w, cx| {
+        WritingWindow::with_layouts(
+            vault,
+            "Vault".into(),
+            |_| Ok(LayoutStore::new(state.path())),
+            w,
+            cx,
+        )
+    });
+    shell.simulate_keystroke("cmd-p");
+    shell.simulate_input("add note from template");
+    assert_eq!(
+        shell.read(|s, _| s.commands.as_ref().unwrap().rows.len()),
+        1
+    );
+    shell.simulate_keystroke("escape");
+
+    for (input, expected) in [
+        ("Occupied", "Untitled.md"),
+        ("../invalid", "Untitled 2.md"),
+        ("Meeting notes", "Meeting notes.md"),
+    ] {
+        shell.simulate_keystroke("cmd-n");
+        let before = shell.read(|s, cx| {
+            let vault = s.editor.read(cx).vault();
+            let path = vault.current_path().unwrap();
+            assert_eq!(
+                s.commands.as_ref().unwrap().field.read(cx).text(),
+                path.file_stem().unwrap().to_str().unwrap()
+            );
+            fs::read(dir.join(path)).unwrap()
+        });
+        shell.simulate_input(input);
+        shell.simulate_keystroke("enter");
+        assert_eq!(fs::read(dir.join(expected))?, before);
+        shell.read(|s, cx| {
+            assert_eq!(
+                s.editor.read(cx).vault().current_path(),
+                Some(Path::new(expected))
+            );
+        });
+    }
+    assert_eq!(fs::read_to_string(dir.join("Occupied.md"))?, "existing");
+    assert!(!dir.join("Untitled 3.md").exists());
+
+    let parent = Path::new(noiets_core::TEMPLATES);
+    shell.update(|s, w, cx| s.add_note_in(Some(parent), w, cx));
+    let created = parent.join("Untitled.md");
+    let contents = fs::read(dir.join(&created))?;
+    shell.read(|s, cx| {
+        assert_eq!(
+            s.commands.as_ref().unwrap().field.read(cx).text(),
+            "Untitled"
+        );
+    });
+    shell.simulate_input("Meeting template");
+    shell.simulate_keystroke("enter");
+    let renamed = parent.join("Meeting template.md");
+    assert_eq!(fs::read(dir.join(&renamed))?, contents);
+    assert!(!dir.join(created).exists());
+    shell.read(|s, cx| {
+        assert_eq!(
+            s.editor.read(cx).vault().current_path(),
+            Some(renamed.as_path())
+        );
+        assert_eq!(&*s.title, "Meeting template");
+    });
+    shell.simulate_keystroke("cmd-shift-n");
+    assert!(!dir.join(parent).join("Untitled Folder").exists());
     Ok(())
 }
 

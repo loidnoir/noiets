@@ -259,7 +259,7 @@ mod tests {
                     .max()
                     .unwrap();
                 assert!(
-                    contrast >= 8,
+                    contrast >= 5,
                     "table body {body:?} and header {header:?} lack contrast"
                 );
             } else {

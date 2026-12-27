@@ -35,7 +35,7 @@ impl Sidebar {
     }
 
     fn tree_rows(&self, vault: &Vault) -> Vec<Location> {
-        [Location::Trash, Location::Search]
+        [Location::Templates, Location::Search, Location::Trash]
             .into_iter()
             .chain((0..self.layouts.len()).map(Location::Layout))
             .chain(
@@ -108,8 +108,8 @@ impl Sidebar {
             return None;
         }
         let query = query.to_lowercase();
-        let rows = (0..self.layouts.len())
-            .map(Location::Layout)
+        let rows = std::iter::once(Location::Templates)
+            .chain((0..self.layouts.len()).map(Location::Layout))
             .chain(Self::folder_paths(vault).map(|path| Location::Folder(path.to_owned())))
             .collect::<Vec<_>>();
         let split = rows
@@ -118,6 +118,7 @@ impl Sidebar {
             .map_or(0, |i| i + usize::from(!backwards));
         let (before, after) = rows.split_at(split);
         let matches = |row: &&Location| match row {
+            Location::Templates => "templates".contains(&query),
             Location::Layout(i) => single_line(&self.layouts[*i].name)
                 .to_lowercase()
                 .contains(&query),
@@ -522,7 +523,19 @@ impl WritingWindow {
     }
 
     pub(in crate::app) fn focus_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(bar) = self.sidebar.as_ref().filter(|bar| bar.visible) {
+        if self.prompting || self.commands.is_some() || self.context_menu.is_some() {
+            return;
+        }
+        if let Some(bar) = self.sidebar.as_mut() {
+            if bar.naming && bar.name.focus_handle(cx).is_focused(window)
+                || bar.tree_search.is_some()
+                || bar.picker.is_some()
+            {
+                return;
+            }
+            if !bar.visible {
+                bar.toggle(cx);
+            }
             let changing_panes = !bar.list_focus.is_focused(window);
             window.focus(&bar.filter.focus_handle(cx), cx);
             if changing_panes {
@@ -708,18 +721,18 @@ mod tests {
             };
         shell.simulate_keystrokes("ctrl-h ctrl-h 2 h");
         assert_eq!(shell.read(cursor), Location::Folder("A".into()));
-        shell.simulate_keystrokes("g g 4 g g");
+        shell.simulate_keystrokes("g g 5 g g");
         assert_eq!(shell.read(cursor), Location::Folder("A".into()));
         assert_eq!(shell.update(status), "TREE · NORMAL");
-        shell.simulate_keystroke("2");
-        assert_eq!(shell.update(status), "TREE · NORMAL 2");
+        shell.simulate_keystroke("3");
+        assert_eq!(shell.update(status), "TREE · NORMAL 3");
         shell.simulate_keystroke("shift-g");
-        assert_eq!(shell.read(cursor), Location::Search);
+        assert_eq!(shell.read(cursor), Location::Trash);
         shell.simulate_keystrokes("2 j shift-v 2 shift-g");
         assert_eq!(shell.read(cursor), Location::Folder("B".into()));
         assert_eq!(shell.update(status), "TREE · VISUAL");
         shell.simulate_keystrokes("3 k");
-        assert_eq!(shell.read(cursor), Location::Search);
+        assert_eq!(shell.read(cursor), Location::Trash);
         shell.simulate_keystrokes("escape g escape");
         shell.update(|s, w, cx| {
             let bar = s.sidebar.as_ref().unwrap();

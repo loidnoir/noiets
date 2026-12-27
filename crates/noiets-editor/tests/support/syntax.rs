@@ -94,6 +94,21 @@ pub(super) fn run(app: &mut HeadlessAppContext) -> Result<()> {
                 "missing number color in right-to-left code"
             );
         }
+        let (x, y) = handle.update(app, |editor, window, cx| {
+            editor.set_selected_text_range(caret..end, window, cx);
+            let bounds = editor
+                .bounds_for_range(string..string, window.bounds(), window, cx)
+                .unwrap();
+            let pixel = |v: gpui::Pixels| (f32::from(v) * window.scale_factor()).round() as u32;
+            (pixel(bounds.left()), pixel(bounds.top() + px(1.)))
+        })?;
+        app.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))?;
+        let image = app.capture_screenshot(handle.into())?;
+        assert_ne!(
+            image[(x, y)],
+            image[(image.width() * 3 / 4, y)],
+            "selected code must stand out from its background"
+        );
     }
     assert_eq!(fs::read(path)?, source.as_bytes());
     Ok(())

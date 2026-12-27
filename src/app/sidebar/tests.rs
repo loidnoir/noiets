@@ -3,8 +3,8 @@ use gpui::{App, Focusable, TestApp};
 use std::fs;
 
 #[test]
-fn tag_colors_are_distinct_and_case_insensitive_in_both_themes() {
-    use noiets_editor::theme::{KODA_GLADE, KODA_MOSS, MOSS_INSET_BG};
+fn tag_colors_use_reusable_case_insensitive_slots_with_readable_contrast() {
+    use noiets_editor::theme::{KODA_GLADE, KODA_MOSS};
 
     let luminance = |color: gpui::Rgba| {
         let linear = |v: f32| {
@@ -16,22 +16,52 @@ fn tag_colors_are_distinct_and_case_insensitive_in_both_themes() {
         };
         0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
     };
-    for (palette, list_bg) in [(KODA_GLADE, KODA_GLADE.bg), (KODA_MOSS, MOSS_INSET_BG)] {
-        let focused = gpui::rgb(list_bg).blend(gpui::rgb(palette.heading).opacity(0.30));
-        let tags = ["philosophy", "socrates", "plato", "programming"];
-        let colors = tags.map(|tag| super::tag_color(tag, palette));
-        assert_eq!(colors[0], super::tag_color("Philosophy", palette));
-        for (i, color) in colors.iter().enumerate() {
-            assert!(color.s >= 0.6);
+    let tags = [
+        "exhibition",
+        "review",
+        "socrates",
+        "harbor",
+        "programming",
+        "plato",
+        "recording",
+        "philosophy",
+    ];
+    for palette in [KODA_GLADE, KODA_MOSS] {
+        let list_bg = gpui::rgb(palette.bg);
+        let focused = list_bg.blend(gpui::rgb(palette.heading).opacity(0.30));
+        for (slot, tag) in tags.into_iter().enumerate() {
+            let color = super::tag_color(tag, palette);
+            assert_eq!(color, gpui::rgb(palette.category[slot]).into(), "{tag}");
+            assert_eq!(color, super::tag_color(&tag.to_uppercase(), palette));
             let text = color.to_rgb();
             let fg = luminance(text) + 0.05;
-            let bg = luminance(focused.blend(text.opacity(0.15))) + 0.05;
-            assert!(fg.max(bg) / fg.min(bg) >= 4.5, "{} too faint", tags[i]);
-            for other in &colors[..i] {
-                let gap = (color.h - other.h).abs();
-                assert!(gap.min(1. - gap) > 0.08, "{} too similar", tags[i]);
+            for background in [list_bg, focused] {
+                let bg = luminance(background.blend(text.opacity(0.08))) + 0.05;
+                let contrast = fg.max(bg) / fg.min(bg);
+                assert!(contrast >= 4.5, "{tag} too faint: {contrast:.2}");
             }
         }
+        assert_eq!(
+            super::tag_color("exhibition", palette),
+            super::tag_color("fieldwork", palette)
+        );
+    }
+}
+
+#[test]
+fn tag_overflow_accounts_for_the_plain_label_and_its_gap() {
+    let tags = ["one", "two", "three"].map(str::to_owned);
+    let measure = |text: &str| gpui::px(text.len() as f32 * 5.);
+    for (width, shown, overflow) in [
+        (15., 0, None),
+        (16., 0, Some("+3")),
+        (46., 0, Some("+3")),
+        (47., 1, Some("+2")),
+        (78., 2, Some("+1")),
+        (103., 3, None),
+    ] {
+        let (count, label) = super::view::note_tags_that_fit(&tags, gpui::px(width), measure);
+        assert_eq!((count, label.as_deref()), (shown, overflow), "{width}px");
     }
 }
 
@@ -177,9 +207,25 @@ fn browsing_and_filtering_leave_open_drafts_alone() -> std::io::Result<()> {
         }]
     );
     shell.update(|s, w, cx| s.browse(Location::Layout(0), w, cx));
+    let filtering =
+        |s: &mut WritingWindow, w: &mut gpui::Window, cx: &mut gpui::Context<WritingWindow>| {
+            s.sidebar
+                .as_ref()
+                .unwrap()
+                .filter
+                .focus_handle(cx)
+                .is_focused(w)
+        };
+    assert!(!shell.update(filtering));
+    shell.simulate_keystroke("cmd-f");
+    assert!(shell.update(filtering));
+    shell.simulate_keystrokes("cmd-p escape");
+    assert!(shell.update(filtering));
     shell.simulate_keystrokes("cmd-a backspace");
     assert_eq!(shell.read(rows).len(), 3);
     shell.simulate_input("friday");
+    shell.simulate_keystroke("escape");
+    assert!(!shell.update(filtering));
     assert_eq!(shell.read(rows), ["Friday"]);
     shell.simulate_keystrokes("cmd-p s i d e enter");
     assert!(shell.read(|s, _| !s.sidebar.as_ref().unwrap().visible));
@@ -190,18 +236,23 @@ fn browsing_and_filtering_leave_open_drafts_alone() -> std::io::Result<()> {
     assert_eq!(shell.read(rows), ["Friday"]);
     shell.update(|s, w, cx| s.browse(Location::Layout(0), w, cx));
     assert_eq!(shell.read(rows), ["Launch plan"]);
-    shell.simulate_keystrokes("cmd-a backspace");
+    shell.simulate_keystrokes("cmd-f cmd-a backspace");
     shell.simulate_input("write");
     assert_eq!(shell.read(rows), ["Launch plan"]);
     shell.update(|s, w, cx| s.persist_layout(w, cx));
     assert_eq!(store.load()?[0].query, "write");
+    assert!(!shell.update(filtering));
+    shell.simulate_keystroke("cmd-f");
     shell.simulate_input(" nothing");
     assert!(shell.read(rows).is_empty());
     shell.update(|s, w, cx| s.browse(Location::Layout(0), w, cx));
     assert_eq!(shell.read(rows), ["Launch plan"]);
     assert!(!app.has_pending_prompt());
+    shell.update(|s, w, cx| s.pick_template("Work".into(), w, cx));
+    assert!(shell.read(|s, _| s.sidebar.as_ref().unwrap().picker.is_some()));
     shell.update(|s, w, cx| s.choose_note("Work/Plan.md".into(), w, cx));
     assert!(app.has_pending_prompt());
+    assert!(shell.read(|s, _| s.sidebar.as_ref().unwrap().picker.is_none()));
     app.simulate_prompt_answer("Cancel");
     app.run_until_parked();
     shell.simulate_keystroke("cmd-q");
@@ -804,6 +855,12 @@ fn a_stale_window_cannot_overwrite_another_windows_layouts() -> std::io::Result<
     Ok(())
 }
 
+fn disclosure_x(window_width: gpui::Pixels) -> gpui::Pixels {
+    use gpui::px;
+    let width = window_width * super::view::NAVIGATION_WIDTH;
+    width - (width * 0.04).min(px(9.)) - (width * 0.025).min(px(5.)) - px(9.)
+}
+
 #[test]
 fn clicking_folder_rows_selects_and_toggles_them() -> std::io::Result<()> {
     use gpui::{MouseButton, point, px};
@@ -870,7 +927,7 @@ fn clicking_folder_rows_selects_and_toggles_them() -> std::io::Result<()> {
     shell.read(|s, cx| check_folder(s, cx, "Work/Team", "Work/Team/Details.md"));
 
     let width = shell.update(|_, window, _| window.viewport_size().width);
-    let disclosure = point(width * super::view::NAVIGATION_WIDTH - px(15.), px(160.));
+    let disclosure = point(disclosure_x(width), px(160.));
     shell.simulate_click(disclosure, MouseButton::Left);
     shell.read(|s, cx| check_folder(s, cx, "Work/Team", "Work/Team/Details.md"));
     assert!(!shell.read(|s, _| s.sidebar.as_ref().unwrap().expanded.contains(Path::new(""))));
@@ -1133,7 +1190,7 @@ fn tree_search_takes_command_keys_as_text_and_cancels_on_blur() -> std::io::Resu
         assert_eq!(bar.tree_cursor, Location::Folder("Work/Team".into()));
         assert!(bar.expanded.contains(Path::new("Work")));
     });
-    let chevron = point(width * super::view::NAVIGATION_WIDTH - px(15.), px(232.));
+    let chevron = point(disclosure_x(width), px(232.));
     let work_expanded = |s: &WritingWindow, _: &App| {
         s.sidebar
             .as_ref()
@@ -1208,7 +1265,7 @@ fn independent_scrolling_and_disclosure_survive_toggle() -> std::io::Result<()> 
             bar.notes.0.borrow().base_handle.offset().y,
         )
     };
-    let disclosure = point(width * super::view::NAVIGATION_WIDTH - px(15.), px(160.));
+    let disclosure = point(disclosure_x(width), px(160.));
     shell.simulate_click(disclosure, MouseButton::Left);
     assert!(shell.read(|s, _| s.sidebar.as_ref().unwrap().expanded.is_empty()));
     assert_eq!(
@@ -1295,10 +1352,70 @@ fn sidebar_create_actions_use_the_highlight_or_the_right_clicked_folder() -> std
     app.simulate_prompt_answer("Discard");
     app.run_until_parked();
     assert!(dir.join(path).is_file());
-    shell.simulate_keystrokes("ctrl-h a");
+    assert!(shell.read(|s, _| s.commands.is_some()));
+    shell.simulate_keystrokes("escape ctrl-h a");
     assert!(dir.join("Work/Untitled Folder/Untitled 2.md").is_file());
     assert_eq!(fs::read_to_string(dir.join("Home.md"))?, "Saved");
     assert!(!app.has_pending_prompt());
+    Ok(())
+}
+
+#[test]
+fn templates_are_flat_searchable_and_copy_saved_markdown_into_the_cursor_folder()
+-> std::io::Result<()> {
+    use std::path::Path;
+    let dir = tempfile::tempdir()?;
+    let state = tempfile::tempdir()?;
+    fs::create_dir(dir.path().join("Work"))?;
+    fs::write(dir.path().join("Home.md"), "Home")?;
+    let mut vault = Vault::with_cache(dir.path(), state.path())?;
+    vault.open_note("Home.md")?;
+    let mut app = TestApp::new();
+    app.update(super::super::bind_keys);
+    let mut shell = app.open_window(|w, cx| {
+        WritingWindow::with_layouts_and_settings(
+            vault,
+            "Home".into(),
+            |_| Ok(LayoutStore::new(state.path())),
+            state.path().join("settings.toml"),
+            w,
+            cx,
+        )
+    });
+    shell.simulate_keystrokes("ctrl-h ctrl-h g g enter shift-a cmd-shift-n a");
+    assert!(shell.read(|s, _| s.commands.is_some()));
+    shell.simulate_input("Brief");
+    shell.simulate_keystroke("enter");
+    let template = dir.path().join(".templates/Brief.md");
+    assert_eq!(fs::read_to_string(&template)?, "---\ntags: []\n---\n");
+    assert_eq!(fs::read_dir(dir.path().join(".templates"))?.count(), 1);
+    assert!(!dir.path().join("Untitled Folder").exists());
+    shell.simulate_keystroke("i");
+    shell.simulate_input("Hello 雪");
+    shell.simulate_keystrokes("escape cmd-s ctrl-h / b r i e f escape");
+    assert_eq!(
+        shell.read(|s, _| s.sidebar.as_ref().unwrap().results.len()),
+        1
+    );
+    let original = fs::read_to_string(&template)?;
+    assert!(original.contains("Hello 雪"));
+    shell.simulate_keystrokes("ctrl-h g g j enter ctrl-l / b r i e f escape");
+    assert!(shell.read(|s, _| s.sidebar.as_ref().unwrap().results.is_empty()));
+    shell.simulate_keystrokes("ctrl-h shift-g t b r i enter");
+    assert!(shell.read(|s, _| s.commands.is_some()));
+    shell.simulate_input("Meeting");
+    shell.simulate_keystroke("enter");
+    let path = Path::new("Work/Meeting.md");
+    shell.read(|s, cx| {
+        let vault = s.editor.read(cx).vault();
+        assert_eq!(vault.current_path(), Some(path));
+        assert_eq!(vault.text(), Some(original.as_str()));
+        assert_eq!(s.sidebar.as_ref().unwrap().selected_folder(), path.parent());
+    });
+    assert_eq!(fs::read_to_string(dir.path().join(path))?, original);
+    shell.simulate_keystrokes("shift-a x escape cmd-s");
+    assert_ne!(fs::read_to_string(dir.path().join(path))?, original);
+    assert_eq!(fs::read_to_string(template)?, original);
     Ok(())
 }
 
@@ -1394,7 +1511,7 @@ fn trash_controls_target_the_clicked_note_and_keep_previews_read_only() -> std::
     app.simulate_prompt_answer("Move to Trash");
     app.run_until_parked();
     assert!(!note.exists());
-    shell.simulate_click(point(px(25.), px(62.)), MouseButton::Left);
+    shell.simulate_click(point(px(25.), px(118.)), MouseButton::Left);
     shell.simulate_click(row, MouseButton::Left);
     assert!(shell.read(|s, _| s.sidebar.as_ref().unwrap().previewing()));
     shell.simulate_keystrokes("cmd-a backspace cmd-s");
@@ -1460,6 +1577,7 @@ fn trash_move_preview_filter_and_restore_preserve_other_drafts() -> std::io::Res
     assert!(shell.read(|s, _| s.sidebar.as_ref().unwrap().results.is_empty()));
     shell.update(|s, w, cx| s.choose_note("Home.md".into(), w, cx));
     shell.update(|s, w, cx| s.browse(Location::Trash, w, cx));
+    shell.simulate_keystroke("cmd-f");
     shell.simulate_input("absent");
     assert!(shell.read(|s, _| s.sidebar.as_ref().unwrap().results.is_empty()));
     shell.simulate_keystrokes("cmd-a backspace");
@@ -1470,7 +1588,7 @@ fn trash_move_preview_filter_and_restore_preserve_other_drafts() -> std::io::Res
     );
     shell.update(|s, w, cx| s.preview_trash(0, None, w, cx));
     shell.update(|s, w, cx| s.preview_trash(0, Some(0), w, cx));
-    shell.update(|s, w, cx| w.focus(&s.sidebar.as_ref().unwrap().filter.focus_handle(cx), cx));
+    shell.simulate_keystroke("cmd-f");
     shell.simulate_input("NOTFOUND");
     assert!(!shell.read(|s, _| s.sidebar.as_ref().unwrap().previewing()));
     shell.simulate_keystrokes("cmd-a backspace");

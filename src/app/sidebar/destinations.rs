@@ -6,7 +6,7 @@ use std::{
 };
 
 use gpui::{Context, Focusable, Window};
-use noiets_core::{NoteSummary, Vault};
+use noiets_core::{NoteSummary, Vault, is_template};
 
 use super::{Location, Sidebar, WritingWindow, sort_key};
 
@@ -142,27 +142,33 @@ impl Sidebar {
 
 fn effective_summaries(vault: &Vault) -> impl Iterator<Item = Cow<'_, NoteSummary>> {
     let dirty: HashSet<_> = vault.dirty_notes().collect();
-    vault.summaries().iter().map(move |item| {
-        let path = item.note.path.as_path();
-        if dirty.contains(path)
-            && let Some(text) = vault.draft_text(path)
-        {
-            Cow::Owned(item.with_text(text))
-        } else {
-            Cow::Borrowed(item)
-        }
-    })
+    vault
+        .summaries()
+        .iter()
+        .filter(|item| !is_template(&item.note.path))
+        .map(move |item| {
+            let path = item.note.path.as_path();
+            if dirty.contains(path)
+                && let Some(text) = vault.draft_text(path)
+            {
+                Cow::Owned(item.with_text(text))
+            } else {
+                Cow::Borrowed(item)
+            }
+        })
 }
 
 impl WritingWindow {
-    fn focus_destination(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_destination(&self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(bar) = &self.sidebar else { return };
         if !bar.visible {
             window.focus(&self.editor.focus_handle(cx), cx);
         } else if self.editor.read(cx).vim_enabled() {
             bar.focus_list(window, cx);
-        } else {
+        } else if bar.location == Location::Search {
             window.focus(&bar.filter.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.content_focus(cx), cx);
         }
         cx.notify();
     }

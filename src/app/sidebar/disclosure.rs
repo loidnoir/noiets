@@ -42,6 +42,7 @@ impl Sidebar {
             .take()
             .map_or(f32::from(self.visible), |slide| slide.at(started));
         self.visible = !self.visible;
+        self.picker = None;
         let to = f32::from(self.visible);
         if !cx.reduce_motion() && from != to {
             self.slide = Some(Transition { started, from, to });
@@ -173,8 +174,9 @@ impl Sidebar {
         }
         if self.disclosure.reveal_cursor.replace(false) && self.tree_focus.is_focused(window) {
             let index = match &self.tree_cursor {
-                Location::Trash => Some(0),
+                Location::Templates => Some(0),
                 Location::Search => Some(1),
+                Location::Trash => Some(2),
                 Location::Layout(i) => Some(i + 4),
                 Location::Folder(path) => rows.iter().position(|row| row.path == path).map(|i| {
                     self.disclosure

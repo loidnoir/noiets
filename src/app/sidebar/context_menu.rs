@@ -32,10 +32,16 @@ const FILE_ACTIONS: [Action; 4] = [
     Action::File(Command::Reveal),
     Action::File(Command::TrashNote),
 ];
+const TEMPLATE_ACTIONS: [Action; 3] = [
+    Action::File(Command::Note),
+    Action::File(Command::Reveal),
+    Action::File(Command::TrashNote),
+];
 const LAYOUT_ACTIONS: [Action; 2] = [Action::RenameLayout, Action::DeleteLayout];
 
 #[derive(Clone)]
 enum Target {
+    Templates,
     File(Option<TrashTarget>),
     Layout(usize, SavedLayout),
 }
@@ -52,6 +58,8 @@ pub(in crate::app) struct ContextMenu {
 impl ContextMenu {
     fn actions(&self) -> &'static [Action] {
         match &self.target {
+            Target::Templates => &TEMPLATE_ACTIONS[..1],
+            Target::File(Some(item)) if is_template(item.path()) => &TEMPLATE_ACTIONS,
             Target::File(None) => &FILE_ACTIONS[..2],
             Target::File(Some(_)) => &FILE_ACTIONS,
             Target::Layout(..) => &LAYOUT_ACTIONS,
@@ -66,6 +74,8 @@ impl ContextMenu {
     ) -> Div {
         let size = window.viewport_size();
         let (width, height) = match &self.target {
+            Target::Templates => (99., 38.),
+            Target::File(Some(item)) if is_template(item.path()) => (128., 112.),
             Target::File(None) => (99., 66.),
             Target::File(Some(_)) => (128., 140.),
             Target::Layout(..) => (125., 66.),
@@ -173,6 +183,26 @@ impl ContextMenu {
     }
 }
 
+impl Sidebar {
+    fn tree_creation_parent(&self) -> Option<&Path> {
+        match &self.tree_cursor {
+            Location::Folder(path) if self.folder_is_visible(path) => Some(path),
+            Location::Templates => Some(Path::new(TEMPLATES)),
+            _ => None,
+        }
+    }
+
+    pub(in crate::app) fn creation_parent(&self, focus: Option<&FocusHandle>) -> Option<&Path> {
+        if self.visible
+            && focus == Some(&self.tree_focus)
+            && let Some(parent) = self.tree_creation_parent()
+        {
+            return Some(parent);
+        }
+        self.selected_folder()
+    }
+}
+
 impl WritingWindow {
     pub(super) fn show_context_menu(
         &mut self,
@@ -184,6 +214,9 @@ impl WritingWindow {
     ) {
         if self.prompting || self.commands.is_some() {
             return;
+        }
+        if folder && path == Path::new(TEMPLATES) {
+            return self.open_context_menu(Target::Templates, position, w, cx);
         }
         let target = if path.as_os_str().is_empty() {
             None
@@ -224,6 +257,7 @@ impl WritingWindow {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_template_picker(w, cx);
         let focus = cx.focus_handle();
         let blur = cx.on_blur(&focus, w, |this, _, cx| {
             this.context_menu = None;
@@ -261,6 +295,7 @@ impl WritingWindow {
             return;
         }
         let target = match target {
+            Target::Templates => return self.add_note_in(Some(Path::new(TEMPLATES)), w, cx),
             Target::Layout(index, layout) => {
                 if self.sidebar.as_ref().and_then(|bar| bar.layouts.get(index)) == Some(&layout) {
                     match action {
@@ -308,7 +343,13 @@ impl WritingWindow {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
-        if key.key != "a" || key.modifiers.control || key.modifiers.platform || key.modifiers.alt {
+        let template = key.key == "t";
+        if key.key != "a" && !template
+            || template && key.modifiers.shift
+            || key.modifiers.control
+            || key.modifiers.platform
+            || key.modifiers.alt
+        {
             return;
         }
         let Some(bar) = self.sidebar.as_mut().filter(|bar| bar.visible) else {
@@ -321,16 +362,15 @@ impl WritingWindow {
         }
         let parent = if bar.tree_focus.is_focused(w) {
             bar.cancel_tree_operator();
-            let Location::Folder(path) = &bar.tree_cursor else {
+            let Some(path) = bar.tree_creation_parent() else {
                 return;
             };
-            if !bar.folder_is_visible(path) {
-                return;
-            }
-            path.clone()
+            path.to_owned()
         } else if bar.list_focus.is_focused(w) && bar.location != Location::Trash {
             bar.note_keys = Default::default();
-            if let Some(row) = bar.focused_note() {
+            if bar.location == Location::Templates {
+                PathBuf::from(TEMPLATES)
+            } else if let Some(row) = bar.focused_note() {
                 let vault = self.editor.read(cx).vault();
                 let path = &vault.summaries()[bar.results[row]].note.path;
                 path.parent().unwrap_or(Path::new("")).to_owned()
@@ -342,7 +382,15 @@ impl WritingWindow {
         } else {
             return;
         };
-        if key.modifiers.shift {
+        if parent == Path::new(TEMPLATES) {
+            bar.cancel_tree_operator();
+            bar.note_keys = Default::default();
+            if !key.modifiers.shift && !template {
+                self.add_note_in(Some(&parent), w, cx);
+            }
+        } else if template {
+            self.pick_template(parent, w, cx);
+        } else if key.modifiers.shift {
             self.create_subfolder(&parent, w, cx);
         } else {
             self.add_note_in(Some(&parent), w, cx);
@@ -368,5 +416,47 @@ impl WritingWindow {
         } else {
             w.focus(&self.editor.focus_handle(cx), cx);
         }
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use std::{fs, io};
+
+    use gpui::{Focusable, TestApp, point, px};
+    use noiets_core::{TEMPLATES, Vault};
+    use noiets_store::LayoutStore;
+
+    use super::WritingWindow;
+
+    #[test]
+    fn escaping_the_context_menu_opened_over_the_template_picker_returns_to_the_editor()
+    -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let state = tempfile::tempdir()?;
+        fs::write(root.path().join("Home.md"), "Home")?;
+        let mut vault = Vault::with_cache(root.path(), state.path())?;
+        vault.open_note("Home.md")?;
+        let mut app = TestApp::new();
+        app.update(crate::app::bind_keys);
+        let mut shell = app.open_window(|w, cx| {
+            WritingWindow::with_layouts(
+                vault,
+                "Home".into(),
+                |_| Ok(LayoutStore::new(state.path())),
+                w,
+                cx,
+            )
+        });
+        shell.update(|s, w, cx| s.pick_template(Default::default(), w, cx));
+        shell.draw();
+        shell.update(|s, w, cx| {
+            assert!(!s.editor.focus_handle(cx).is_focused(w));
+            s.show_context_menu(TEMPLATES.into(), true, point(px(20.), px(100.)), w, cx);
+        });
+        assert!(shell.read(|s, _| s.context_menu.is_some()));
+        shell.simulate_keystroke("escape");
+        shell.update(|s, w, cx| assert!(s.editor.focus_handle(cx).is_focused(w)));
+        Ok(())
     }
 }

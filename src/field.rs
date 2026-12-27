@@ -175,8 +175,12 @@ impl Field {
             .map_or(&self.content, |edit| &edit.original)
     }
 
+    pub(crate) fn is_composing(&self) -> bool {
+        self.preedit.is_some()
+    }
+
     pub(crate) fn completion_caret(&self) -> Option<usize> {
-        (self.preedit.is_none() && self.selection.0 == self.selection.1).then_some(self.selection.1)
+        (!self.is_composing() && self.selection.0 == self.selection.1).then_some(self.selection.1)
     }
 
     pub(crate) fn replace_completion(

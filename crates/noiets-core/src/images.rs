@@ -45,9 +45,14 @@ impl Vault {
     }
 
     pub fn image_source(&self) -> Option<ImageSource> {
+        let note = self.current_path()?;
         Some(ImageSource {
             root: self.image_root.clone(),
-            note_dir: self.current_path()?.parent()?.to_owned(),
+            note_dir: if crate::is_template(note) {
+                PathBuf::new()
+            } else {
+                note.parent()?.to_owned()
+            },
         })
     }
 }

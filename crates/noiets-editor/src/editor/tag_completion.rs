@@ -73,13 +73,15 @@ pub(super) fn suggestions(vault: &Vault, caret: usize) -> Option<Suggestions> {
         }
     };
     for summary in vault.summaries() {
-        if !dirty.contains(summary.note.path.as_path()) {
+        if !noiets_core::is_template(&summary.note.path)
+            && !dirty.contains(summary.note.path.as_path())
+        {
             summary.note.tags.iter().for_each(|tag| add(tag));
         }
     }
     for draft in dirty
         .into_iter()
-        .filter(|path| Some(*path) != vault.current_path())
+        .filter(|path| Some(*path) != vault.current_path() && !noiets_core::is_template(path))
         .filter_map(|path| vault.draft_text(path))
     {
         frontmatter_tags(draft).iter().for_each(|tag| add(tag));

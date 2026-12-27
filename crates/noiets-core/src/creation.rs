@@ -22,6 +22,29 @@ impl Vault {
         }
     }
 
+    pub fn create_template(&mut self) -> io::Result<PathBuf> {
+        self.require_creation()?;
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        return native::template(self);
+        #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    pub fn create_note_from_template(
+        &mut self,
+        parent: Option<&Path>,
+        template: &Path,
+    ) -> io::Result<PathBuf> {
+        self.require_creation()?;
+        #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+        return native::from_template(self, parent.unwrap_or(Path::new("")), template);
+        #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]
+        {
+            let _ = (parent, template);
+            Err(io::ErrorKind::Unsupported.into())
+        }
+    }
+
     pub fn create_untitled_folder(&mut self, parent: Option<&Path>) -> io::Result<PathBuf> {
         self.require_creation()?;
         #[cfg(any(target_vendor = "apple", target_os = "linux"))]

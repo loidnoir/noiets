@@ -2,12 +2,15 @@ use std::{collections::BTreeMap, ops::Range};
 
 use super::{Field, Location, Query, Sidebar, WritingWindow};
 use gpui::{prelude::*, *};
-use noiets_core::Vault;
+use noiets_core::{TEMPLATES, Vault, is_template};
 use noiets_editor::theme::Palette;
 
 const KEYS: [&str; 4] = ["tag:", "title:", "folder:", "sort:"];
 const SORT_VALUES: [&str; 4] = ["date:desc", "date:asc", "modified:desc", "modified:asc"];
 const LIMIT: usize = 8;
+pub(super) const ROW_HEIGHT: Pixels = px(23.);
+const POPUP_GAP: Pixels = px(3.);
+const POPUP_PADDING: Pixels = px(3.);
 
 pub(super) struct Completion {
     selected: usize,
@@ -102,11 +105,13 @@ impl Sidebar {
             return None;
         }
         let trash = self.location == Location::Trash;
+        let templates = self.location == Location::Templates;
         let entries = if let Some((key, value)) = prefix.split_once(':') {
             let key = key.to_ascii_lowercase();
             let notes = (0..vault.summaries().len())
                 .filter(|_| !trash)
                 .map(|ix| &self.summary(vault, ix).note)
+                .filter(|note| is_template(&note.path) == templates)
                 .chain(
                     self.trash
                         .entries
@@ -122,7 +127,19 @@ impl Sidebar {
                     at_end,
                     notes.flat_map(|note| note.tags.iter().map(String::as_str)),
                 ),
-                "title" => value_entries(&key, value, at_end, notes.map(|note| note.name.as_str())),
+                "title" => value_entries(
+                    &key,
+                    value,
+                    at_end,
+                    notes.flat_map(|note| {
+                        let stem = note
+                            .path
+                            .file_stem()
+                            .filter(|_| templates)
+                            .and_then(|s| s.to_str());
+                        std::iter::once(note.name.as_str()).chain(stem)
+                    }),
+                ),
                 "folder" if trash => value_entries(
                     &key,
                     value,
@@ -145,7 +162,11 @@ impl Sidebar {
                     &key,
                     value,
                     at_end,
-                    vault.folders().iter().filter_map(|path| path.to_str()),
+                    vault
+                        .folders()
+                        .iter()
+                        .filter(|path| path.starts_with(TEMPLATES) == templates)
+                        .filter_map(|path| path.to_str()),
                 ),
                 "sort" if !trash => {
                     let prefix = Query::unquote(value);
@@ -201,7 +222,7 @@ impl Sidebar {
                 let range = suggestions.range.clone();
                 div()
                     .id(("filter-suggestion", ix))
-                    .h(px(23.))
+                    .h(ROW_HEIGHT)
                     .px(px(5.))
                     .rounded_sm()
                     .truncate()
@@ -223,29 +244,37 @@ impl Sidebar {
                         cx.stop_propagation();
                     }))
             });
-        Some(deferred(
-            div()
-                .absolute()
-                .top(relative(1.))
-                .left_0()
-                .w_full()
-                .pt(px(3.))
-                .child(
-                    div()
-                        .occlude()
-                        .p(px(3.))
-                        .rounded_md()
-                        .border_1()
-                        .border_color(rgb(colors.marker).opacity(0.30))
-                        .bg(rgb(colors.bg))
-                        .text_color(rgb(colors.text))
-                        .text_size(px(12.))
-                        .line_height(px(23.))
-                        .shadow_sm()
-                        .children(rows),
-                ),
-        ))
+        Some(popup(colors, rows))
     }
+}
+
+pub(super) fn popup_chrome_height() -> Pixels {
+    POPUP_GAP + (POPUP_PADDING + px(1.)) * 2.
+}
+
+pub(super) fn popup(colors: Palette, rows: impl IntoIterator<Item = impl IntoElement>) -> Deferred {
+    deferred(
+        div()
+            .absolute()
+            .top(relative(1.))
+            .left_0()
+            .w_full()
+            .pt(POPUP_GAP)
+            .child(
+                div()
+                    .occlude()
+                    .p(POPUP_PADDING)
+                    .rounded_md()
+                    .border_1()
+                    .border_color(rgb(colors.marker).opacity(0.30))
+                    .bg(rgb(colors.bg))
+                    .text_color(rgb(colors.text))
+                    .text_size(px(12.))
+                    .line_height(ROW_HEIGHT)
+                    .shadow_sm()
+                    .children(rows),
+            ),
+    )
 }
 
 fn folder_basename(path: &str) -> &str {
@@ -373,7 +402,12 @@ mod tests {
             {
                 let dir = root.path().join(path);
                 fs::create_dir_all(&dir)?;
-                fs::write(dir.join(note), "Recording")?;
+                let text = if path == ".templates" {
+                    "---\nname: Boilerplate\n---\nRecording"
+                } else {
+                    "Recording"
+                };
+                fs::write(dir.join(note), text)?;
             }
             fs::write(root.path().join("Home.md"), "Home")?;
             fs::write(
@@ -501,6 +535,31 @@ mod tests {
     }
 
     #[test]
+    fn template_completions_are_isolated_from_regular_search() -> io::Result<()> {
+        let mut fixture = Fixture::with_extra_notes(&[(".templates", "Draft Template.md")])?;
+        for (location, expected) in [
+            (Location::Search, "title:\"Draft Title\""),
+            (Location::Templates, "title:\"Draft Template\""),
+        ] {
+            fixture.shell.update(|s, w, cx| {
+                s.browse(location, w, cx);
+                s.focus_filter(w, cx);
+            });
+            fixture.shell.simulate_input("title:Dra");
+            fixture.shell.update(|s, w, cx| {
+                let bar = s.sidebar.as_ref().unwrap();
+                let entries = bar
+                    .filter_suggestions(s.editor.read(cx).vault(), w, cx)
+                    .unwrap()
+                    .entries;
+                assert_eq!(entries, [expected]);
+                assert_eq!(bar.results.len(), 1);
+            });
+        }
+        Ok(())
+    }
+
+    #[test]
     fn trash_folder_completion_includes_ancestors_of_contained_notes() -> io::Result<()> {
         let mut fixture = Fixture::new()?;
         fixture.shell.update(|s, w, cx| {
@@ -510,6 +569,7 @@ mod tests {
             s.browse(Location::Trash, w, cx);
             Ok::<_, io::Error>(())
         })?;
+        fixture.shell.simulate_keystroke("cmd-f");
         for query in ["so", "sort:"] {
             fixture.shell.simulate_input(query);
             fixture.shell.update(|s, w, cx| {

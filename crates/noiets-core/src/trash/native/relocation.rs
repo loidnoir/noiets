@@ -107,7 +107,7 @@ fn move_into(
             "expected a Move target",
         ));
     }
-    if folder.starts_with(item.path()) {
+    if is_template(item.path()) || folder.starts_with(item.path()) {
         return Err(invalid_path());
     }
     let name = item.path().file_name().ok_or_else(invalid_path)?.to_owned();
@@ -166,7 +166,7 @@ fn relocate_visible(
 
     let parent_path = path.parent().unwrap();
     let (destination, expected) = move_into.unwrap_or((parent_path, None));
-    let parent = exact_directory(&anchor, destination)?;
+    let parent = relocation_parent(&anchor, destination)?;
     if let Some(expected) = expected
         && !same_item(expected, &fs::fstat(&parent)?)
     {
@@ -209,7 +209,8 @@ fn relocate_visible(
         .cache_dir
         .as_deref()
         .and_then(|dir| Vault::cache_store(&vault.root, dir))
-        .and_then(|store| store.last_note().ok().flatten());
+        .and_then(|store| store.last_note().ok().flatten())
+        .filter(|note| !is_template(note));
     let moved_last = last.as_deref().filter(|note| {
         affected(note)
             && markdown(note)
@@ -371,13 +372,21 @@ fn verify_draft(anchor: &OwnedFd, path: &Path, draft: &Draft) -> io::Result<()> 
     Ok(())
 }
 
+fn relocation_parent(anchor: &OwnedFd, folder: &Path) -> io::Result<OwnedFd> {
+    if folder == Path::new(TEMPLATES) {
+        templates::directory(anchor)
+    } else {
+        exact_directory(anchor, folder)
+    }
+}
+
 fn relocated_path(
     anchor: &OwnedFd,
     folder: &Path,
     target: &Location,
     stat: &Stat,
 ) -> io::Result<PathBuf> {
-    let dir = exact_directory(anchor, folder)?;
+    let dir = relocation_parent(anchor, folder)?;
     if !same_item(&fs::fstat(&dir)?, &fs::fstat(&target.parent)?) {
         return Err(io::Error::other(
             "destination folder changed during relocation",

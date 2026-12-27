@@ -1,20 +1,19 @@
 use super::*;
 use crate::app::vim::{FILTER_CONTEXT, SHELL};
 use jiff::Timestamp;
-use noiets_editor::theme::{KODA_MOSS, MOSS_INSET_BG};
 use std::ops::Range;
 
 const FOLDER: &[u8] = include_bytes!("../../../assets/icons/Folder.svg");
 const SEARCH:&[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><g stroke="black" stroke-width="1.8" fill="none" stroke-linecap="round"><circle cx="7.5" cy="7.5" r="5.5"/><path d="M11.5 11.5L16 16"/></g></svg>"#;
 const TRASH: &[u8] = include_bytes!("../../../assets/icons/Trash.svg");
-const TEMPLATE:&[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><path fill="none" stroke="black" stroke-width="1.5" d="M3 2h9l3 3v11H3ZM6 7h6M6 10h6M6 13h4"/></svg>"#;
+pub(super) const TEMPLATE: &[u8] = include_bytes!("../../../assets/icons/Template.svg");
 const FILTER:&[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18"><path stroke="black" fill="none" stroke-width="1.5" stroke-linejoin="round" d="M2 3h14l-5.5 6.5V16l-3-2V9.5Z"/></svg>"#;
 
 const CHEVRON_DOWN: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M2 4l4 4 4-4" fill="none" stroke="black" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 const CHEVRON_RIGHT: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 12 12"><path d="M4 2l4 4-4 4" fill="none" stroke="black" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/></svg>"#;
 
-pub(in crate::app) const NAVIGATION_WIDTH: f32 = 0.12;
-pub(in crate::app) const NOTES_WIDTH: f32 = 0.20;
+pub(in crate::app) const NAVIGATION_WIDTH: f32 = 238. / 1120.;
+pub(in crate::app) const NOTES_WIDTH: f32 = 304. / 1120.;
 
 fn panel(colors: Palette, width: Pixels) -> Div {
     div()
@@ -32,12 +31,48 @@ fn panel(colors: Palette, width: Pixels) -> Div {
         .line_height(px(19.))
 }
 
-fn icon(data: &'static [u8], color: u32) -> Svg {
+pub(super) fn icon(data: &'static [u8], color: u32) -> Svg {
     svg()
         .data(data)
         .flex_none()
         .size(px(16.))
         .text_color(rgb(color))
+}
+
+pub(super) const FIELD_HEIGHT: Pixels = px(30.);
+
+pub(super) fn search_field(
+    colors: Palette,
+    symbol: &'static [u8],
+    focused: bool,
+    field: &Entity<Field>,
+    vim_filter: bool,
+) -> Div {
+    div()
+        .relative()
+        .flex()
+        .w_full()
+        .h(FIELD_HEIGHT)
+        .px(px(7.))
+        .gap(px(5.))
+        .items_center()
+        .rounded_md()
+        .bg(rgb(colors.marker).opacity(0.09))
+        .border_1()
+        .border_color(if focused {
+            rgb(colors.heading).opacity(0.55)
+        } else {
+            rgb(colors.marker).opacity(0.17)
+        })
+        .child(icon(symbol, colors.marker))
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .min_w_0()
+                .when(vim_filter, |input| input.key_context(FILTER_CONTEXT))
+                .child(field.clone()),
+        )
 }
 
 fn action(label: &'static str, colors: Palette) -> Stateful<Div> {
@@ -134,13 +169,21 @@ impl Sidebar {
             .track_scroll(&self.folders)
             .px((width * 0.04).min(px(9.)))
             .pb(px(14.))
-            .child(navigation(
-                "Trash".into(),
-                icon(TRASH, colors.marker),
-                Location::Trash,
-                ("location", 0usize).into(),
-                true,
-            ))
+            .child(
+                navigation(
+                    "Templates".into(),
+                    icon(TEMPLATE, colors.marker),
+                    Location::Templates,
+                    "templates".into(),
+                    true,
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, event: &MouseDownEvent, w, cx| {
+                        this.show_context_menu(TEMPLATES.into(), true, event.position, w, cx);
+                    }),
+                ),
+            )
             .child(navigation(
                 "Search".into(),
                 icon(SEARCH, colors.marker),
@@ -148,7 +191,13 @@ impl Sidebar {
                 ("location", 1usize).into(),
                 true,
             ))
-            .child(row("Templates".into(), icon(TEMPLATE, colors.marker)).opacity(0.5));
+            .child(navigation(
+                "Trash".into(),
+                icon(TRASH, colors.marker),
+                Location::Trash,
+                ("location", 0usize).into(),
+                true,
+            ));
         if !self.layouts.is_empty() {
             tree = tree.child(div().h(px(16.)));
             for (i, layout) in self.layouts.iter().enumerate() {
@@ -160,7 +209,6 @@ impl Sidebar {
                         ("location", 2 + i).into(),
                         true,
                     )
-                    .text_color(rgb(colors.layout))
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, w, cx| {
@@ -254,15 +302,13 @@ impl Sidebar {
             );
         }
         let controls_overlap = width < px(80.);
-        let tint = rgb(colors.marker).opacity(if colors == KODA_MOSS { 0. } else { 0.08 });
+        let tint = rgb(colors.marker).opacity(0.08);
         panel(colors, width)
+            .text_size(px(15.))
+            .font_weight(FontWeight::MEDIUM)
             .when(controls_overlap, |s| s.border_r_0())
             .when(!controls_overlap, |s| s.bg(rgb(colors.bg).blend(tint)))
-            .child(
-                WritingWindow::titlebar(cx).when(controls_overlap && colors == KODA_MOSS, |s| {
-                    s.bg(rgb(MOSS_INSET_BG))
-                }),
-            )
+            .child(WritingWindow::titlebar(cx).h(px(noiets_editor::theme::Metrics::TITLEBAR + 1.)))
             .when(vim, |panel| {
                 panel.child(if self.tree_search.is_some() {
                     div()
@@ -302,40 +348,33 @@ impl Sidebar {
         cx: &Context<WritingWindow>,
     ) -> Div {
         let query = self.filter.read(cx).text();
-        let popup = self.filter_completion_popup(vault, colors, window, cx);
+        let focused = self.filter.focus_handle(cx).is_focused(window);
+        let picking = self.picker.is_some();
+        let searching = self.location == Location::Search || focused || picking;
+        let filtered =
+            !searching && !query.is_empty() && !matches!(self.location, Location::Layout(_));
+        let titlebar = WritingWindow::titlebar(cx)
+            .when(!searching, |bar| bar.h(px(37.)))
+            .when(filtered, |bar| {
+                bar.child(
+                    action("Filtered", colors)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|this, _, w, cx| this.focus_filter(w, cx))),
+                )
+            });
         let mut header = div()
             .w_full()
             .flex_none()
-            .px((window.viewport_size().width * 0.012).min(px(12.)))
-            .pb(px(11.))
-            .child(WritingWindow::titlebar(cx))
-            .child(
-                div()
-                    .relative()
-                    .flex()
-                    .w_full()
-                    .h(px(30.))
-                    .px(px(7.))
-                    .gap(px(5.))
-                    .items_center()
-                    .rounded_md()
-                    .bg(rgb(colors.marker).opacity(0.09))
-                    .border_1()
-                    .border_color(if self.filter.focus_handle(cx).is_focused(window) {
-                        rgb(colors.heading).opacity(0.55)
-                    } else {
-                        rgb(colors.marker).opacity(0.17)
-                    })
-                    .child(icon(FILTER, colors.marker))
+            .px((window.viewport_size().width * 0.012).min(px(12.)));
+        if picking {
+            header = header
+                .pb(px(10.))
+                .child(self.template_field(vault, colors, window, cx));
+        } else if searching {
+            let popup = self.filter_completion_popup(vault, colors, window, cx);
+            header = header.pb(px(10.)).child(
+                search_field(colors, FILTER, focused, &self.filter, vim)
                     .when_some(popup, |row, popup| row.child(popup))
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .min_w_0()
-                            .when(vim, |field| field.key_context(FILTER_CONTEXT))
-                            .child(self.filter.clone()),
-                    )
                     .when(!query.is_empty(), |d| {
                         d.child(action("×", colors).text_size(px(16.)).on_click(cx.listener(
                             |this, _, w, cx| {
@@ -350,6 +389,7 @@ impl Sidebar {
                         )))
                     }),
             );
+        }
         let tools = div()
             .flex()
             .flex_wrap()
@@ -358,7 +398,7 @@ impl Sidebar {
             .gap_x(px(9.))
             .mt(px(7.))
             .justify_end();
-        if self.store.is_some() {
+        if !picking && self.store.is_some() {
             match self.location {
                 Location::Search if self.naming => {
                     header = header
@@ -382,7 +422,7 @@ impl Sidebar {
                                 )),
                         );
                 }
-                Location::Search => {
+                Location::Search if !query.trim().is_empty() => {
                     header = header.child(
                         tools.child(
                             action("Save Layout", colors)
@@ -413,8 +453,14 @@ impl Sidebar {
                     .child(single_line(message).into_owned()),
             );
         }
-        let list = panel(colors, width).when(colors == KODA_MOSS, |s| s.bg(rgb(MOSS_INSET_BG)));
-        let list = list.child(header).when(vim, |panel| {
+        let header = div()
+            .w_full()
+            .flex_none()
+            .border_b_1()
+            .border_color(rgb(colors.marker).opacity(0.22))
+            .child(titlebar)
+            .child(header);
+        let list = panel(colors, width).child(header).when(vim, |panel| {
             panel.child(
                 pane_keys(&self.list_focus, cx).when(self.location != Location::Trash, |keys| {
                     keys.on_key_down(cx.listener(WritingWindow::note_key_down))
@@ -427,6 +473,12 @@ impl Sidebar {
                     "Trash is empty"
                 } else {
                     "No matching items"
+                }
+            } else if self.location == Location::Templates {
+                if query.trim().is_empty() {
+                    "No templates"
+                } else {
+                    "No matching templates"
                 }
             } else if !query.trim().is_empty() {
                 "No matching notes"
@@ -486,7 +538,7 @@ impl Sidebar {
                                         .gap(px(3.))
                                         .overflow_hidden()
                                         .border_b_1()
-                                        .border_color(rgb(colors.marker).opacity(0.13))
+                                        .border_color(rgb(colors.marker).opacity(0.20))
                                         .child(
                                             div()
                                                 .w_full()
@@ -620,57 +672,55 @@ pub(super) fn note_time(
     }
 }
 
-fn note_progress(width: Pixels, done: usize, total: usize, color: Hsla) -> Div {
+fn note_progress(done: usize, total: usize, colors: Palette) -> Div {
     div()
         .flex_none()
-        .flex()
-        .justify_end()
-        .w(width)
+        .w(NOTE_PROGRESS_WIDTH)
         .h(px(6.))
         .rounded_full()
-        .border_1()
-        .border_color(color)
-        .when(done == 0, |bar| bar.bg(color))
-        .when(0 < done && done < total, |bar| {
+        .bg(rgb(colors.marker).opacity(0.25))
+        .when(done > 0 && total > 0, |bar| {
             bar.child(
                 div()
-                    .relative()
+                    .w(relative(done.min(total) as f32 / total as f32))
                     .h_full()
-                    .w(relative((total - done) as f32 / total as f32))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .absolute()
-                            .right_0()
-                            .h_full()
-                            .w(width - px(2.))
-                            .rounded_full()
-                            .bg(color),
-                    ),
+                    .rounded_full()
+                    .bg(rgb(colors.muted)),
             )
         })
 }
 
-const NOTE_BADGE_PADDING: Pixels = px(5.);
-const NOTE_BADGE_BORDER: Pixels = px(1.);
+const NOTE_DETAIL_GAP: Pixels = px(6.);
+const NOTE_PROGRESS_WIDTH: Pixels = px(38.);
+const NOTE_TAG_PADDING: Pixels = px(5.);
 
-fn note_badge(label: String, color: Hsla) -> Div {
-    let mut badge = div()
+fn note_tag(label: String, color: Hsla) -> Div {
+    div()
         .flex_none()
-        .px(NOTE_BADGE_PADDING)
+        .px(NOTE_TAG_PADDING)
         .rounded_full()
-        .border_color(color.opacity(0.40))
-        .bg(color.opacity(0.15))
+        .bg(color.opacity(0.08))
         .text_color(color)
-        .child(label);
-    let border = Some(NOTE_BADGE_BORDER.into());
-    badge.style().border_widths = EdgesRefinement {
-        top: border,
-        right: border,
-        bottom: border,
-        left: border,
-    };
-    badge
+        .child(label)
+}
+
+pub(super) fn note_tags_that_fit(
+    tags: &[String],
+    mut remaining: Pixels,
+    measure: impl Fn(&str) -> Pixels,
+) -> (usize, Option<String>) {
+    let mut fit = (0, None);
+    for (i, tag) in tags.iter().enumerate() {
+        let overflow = format!("+{}", tags.len() - i);
+        if NOTE_DETAIL_GAP + measure(&overflow) <= remaining {
+            fit = (i, Some(overflow));
+        }
+        remaining -= NOTE_DETAIL_GAP + NOTE_TAG_PADDING * 2. + measure(&single_line(tag));
+        if remaining < px(0.) {
+            return fit;
+        }
+    }
+    (tags.len(), None)
 }
 
 fn note_row(item: &NoteSummary, width: Pixels, colors: Palette, window: &Window) -> Div {
@@ -681,24 +731,18 @@ fn note_row(item: &NoteSummary, width: Pixels, colors: Palette, window: &Window)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(&item.excerpt);
-    let padding = ((width - px(64.)) / 2.).clamp(px(3.), px(13.));
-    let available = width - padding * 2. - px(1.);
+    let padding = px(13.);
     let details_font = font(PROSE);
     let details_size = px(12.);
-    let badge_font = Font {
-        weight: FontWeight::MEDIUM,
-        ..details_font.clone()
-    };
-    let badge_size = px(10.);
-    let measure = |s: &str, font: &Font, size| {
+    let measure = |s: &str| {
         window
             .text_system()
             .shape_line(
                 s.to_owned().into(),
-                size,
+                details_size,
                 &[TextRun {
                     len: s.len(),
-                    font: font.clone(),
+                    font: details_font.clone(),
                     ..Default::default()
                 }],
                 None,
@@ -706,16 +750,13 @@ fn note_row(item: &NoteSummary, width: Pixels, colors: Palette, window: &Window)
             .width()
             .ceil()
     };
-    let measure_details = |s: &str| measure(s, &details_font, details_size);
-    let time = note_time(&item.note, Timestamp::now(), |s| {
-        measure_details(s) <= available
-    });
-    let gap = px(6.);
-    let bar_width = px(32.);
-    let mut remaining = available - measure_details(&time);
+    let time = note_time(&item.note, Timestamp::now(), |_| false);
+    let gap = NOTE_DETAIL_GAP;
+    let mut remaining = width - padding * 2. - px(1.) - measure(&time);
     let mut details = div()
         .flex()
         .h(px(19.))
+        .min_h(px(16.))
         .gap(gap)
         .w_full()
         .items_center()
@@ -731,100 +772,73 @@ fn note_row(item: &NoteSummary, width: Pixels, colors: Palette, window: &Window)
                 .child(time),
         );
     if item.total > 0 {
+        let bar_space = NOTE_PROGRESS_WIDTH + gap;
         let long = format!("{} of {}", item.done, item.total);
-        let count = if measure_details(&long) + bar_width + gap * 2. <= remaining {
-            long
+        let long_space = measure(&long) + gap;
+        let (count, count_space) = if long_space + bar_space <= remaining {
+            (long, long_space)
         } else {
-            format!("{}/{}", item.done, item.total)
+            let short = format!("{}/{}", item.done, item.total);
+            let short_space = measure(&short) + gap;
+            if short_space + bar_space <= remaining || long_space > remaining {
+                (short, short_space)
+            } else {
+                (long, long_space)
+            }
         };
-        let count_width = measure_details(&count) + gap;
-        if count_width <= remaining {
-            remaining -= count_width;
-            if bar_width + gap <= remaining {
-                remaining -= bar_width + gap;
-                details = details.child(note_progress(
-                    bar_width,
-                    item.done,
-                    item.total,
-                    rgb(colors.marker).into(),
-                ));
+        if count_space <= remaining {
+            remaining -= count_space;
+            if bar_space <= remaining {
+                remaining -= bar_space;
+                details = details.child(note_progress(item.done, item.total, colors));
             }
             details = details.child(div().flex_none().child(count));
         }
     }
     let tags = &item.note.tags;
-    if !tags.is_empty() {
-        let badge_gap = px(2.);
-        let badge_width = |s: &str| {
-            measure(s, &badge_font, badge_size) + (NOTE_BADGE_PADDING + NOTE_BADGE_BORDER) * 2.
-        };
-        let budget = remaining - gap;
-        let mut used = px(0.);
-        let mut labels = Vec::new();
-        let mut shown = 0;
-        let mut overflow = None;
-        for i in 0..=tags.len() {
-            let gap = if i == 0 { px(0.) } else { badge_gap };
-            if i == tags.len() {
-                shown = i;
-                overflow = None;
-                break;
-            }
-            let rest = format!("+{}", tags.len() - i);
-            if used + gap + badge_width(&rest) <= budget {
-                shown = i;
-                overflow = Some(rest);
-            }
-            let label = single_line(&tags[i]);
-            used += gap + badge_width(&label);
-            if used > budget {
-                break;
-            }
-            labels.push(label);
-        }
-        if shown > 0 || overflow.is_some() {
-            details = details.child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .gap(badge_gap)
-                    .font(badge_font)
-                    .text_size(badge_size)
-                    .children(
-                        labels
-                            .into_iter()
-                            .zip(tags)
-                            .take(shown)
-                            .map(|(label, tag)| {
-                                note_badge(label.into_owned(), tag_color(tag, colors))
-                            }),
-                    )
-                    .children(overflow.map(|label| note_badge(label, rgb(colors.muted).into()))),
-            );
-        }
-    }
+    let (shown, overflow) = note_tags_that_fit(tags, remaining, measure);
+    details = details
+        .children(
+            tags[..shown]
+                .iter()
+                .map(|tag| note_tag(single_line(tag).into_owned(), tag_color(tag, colors))),
+        )
+        .children(
+            overflow.map(|label| div().flex_none().text_color(rgb(colors.muted)).child(label)),
+        );
     div()
         .h(px(94.))
         .w_full()
         .px(padding)
+        .pt(px(15.))
         .overflow_hidden()
         .flex()
         .flex_col()
-        .justify_center()
         .gap(px(3.))
         .border_b_1()
-        .border_color(rgb(colors.marker).opacity(0.2))
+        .border_color(rgb(colors.marker).opacity(0.20))
+        .font(details_font)
+        .text_color(rgb(colors.text))
         .child(
             div()
                 .w_full()
+                .flex_none()
+                .text_size(px(14.))
+                .line_height(px(19.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .line_clamp(2)
-                .child(single_line(&item.note.name).into_owned()),
+                .text_ellipsis()
+                .child(if is_template(&item.note.path) {
+                    super::templates::template_name(&item.note.path)
+                } else {
+                    single_line(&item.note.name).into_owned()
+                }),
         )
         .child(details)
         .child(
             div()
                 .w_full()
+                .flex_none()
                 .text_size(px(13.))
                 .line_height(px(17.))
                 .text_color(rgb(colors.muted))

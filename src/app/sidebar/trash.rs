@@ -89,6 +89,7 @@ impl Sidebar {
 
     pub(in crate::app) fn selected_folder(&self) -> Option<&Path> {
         match &self.location {
+            Location::Templates => Some(Path::new(TEMPLATES)),
             Location::Folder(path) if !path.as_os_str().is_empty() => Some(path),
             _ => None,
         }
@@ -689,7 +690,7 @@ impl WritingWindow {
                     bar.note_cursor = cursor;
                     bar.focus_list(window, cx);
                 } else {
-                    window.focus(&bar.filter.focus_handle(cx), cx);
+                    window.focus(&self.content_focus(cx), cx);
                 }
             }
             Err(err) => {
@@ -749,7 +750,7 @@ mod tests {
                     .any(|path| path == Path::new("A/Child"))
             );
         });
-        shell.simulate_keystrokes("ctrl-h ctrl-h 7 g g v g g");
+        shell.simulate_keystrokes("ctrl-h ctrl-h 8 g g v g g");
         for answer in ["Cancel", "Save and Move to Trash"] {
             shell.simulate_keystroke("d");
             assert!(!app.has_pending_prompt());
@@ -790,7 +791,7 @@ mod tests {
                 Ok(())
             })?;
             if answer == "Cancel" {
-                shell.simulate_keystrokes("7 shift-g v g g");
+                shell.simulate_keystrokes("8 shift-g v g g");
             }
         }
         assert!(dir.is_dir() && dir.join("C").is_dir());
@@ -992,7 +993,7 @@ mod tests {
                 preview.scroll.offset().y,
             )
         };
-        shell.simulate_keystrokes("cmd-p down down enter escape enter shift-g");
+        shell.simulate_keystrokes("cmd-p t r a s h enter escape enter shift-g");
         let (note, row, offset) = shell.read(preview);
         assert_eq!(note, None);
         assert_eq!(row, 29);

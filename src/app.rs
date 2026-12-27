@@ -35,6 +35,7 @@ actions!(
         Quit,
         Commands,
         QuickOpen,
+        FilterNotes,
         OpenVault,
         ExportPdf,
         AddNote,
@@ -58,6 +59,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-p", Commands, None),
         KeyBinding::new("cmd-o", QuickOpen, None),
+        KeyBinding::new("cmd-f", FilterNotes, None),
         KeyBinding::new("ctrl-cmd-o", OpenVault, None),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-alt-shift-e", ExportPdf, None),
@@ -431,6 +433,7 @@ impl Render for WritingWindow {
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.close(window, cx)))
             .on_action(cx.listener(|this, _: &Commands, w, cx| this.toggle_commands(false, w, cx)))
             .on_action(cx.listener(|this, _: &QuickOpen, w, cx| this.toggle_commands(true, w, cx)))
+            .on_action(cx.listener(|this, _: &FilterNotes, w, cx| this.focus_filter(w, cx)))
             .on_action(cx.listener(WritingWindow::open_vault))
             .when(
                 cfg!(target_os = "macos") && has_note && self.pdf_export.is_none(),

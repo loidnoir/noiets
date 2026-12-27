@@ -104,14 +104,19 @@ impl NoteIdentity {
     }
 
     #[cfg(any(target_vendor = "apple", target_os = "linux"))]
-    fn matches_stat(self, stat: &rustix::fs::Stat) -> bool {
+    pub(super) fn matches_stat(self, stat: &rustix::fs::Stat) -> bool {
         self.dev_ino == (stat.st_dev as u64, stat.st_ino)
             && i128::from(self.mtime.0) == i128::from(stat.st_mtime)
             && i128::from(self.mtime.1) == i128::from(stat.st_mtime_nsec)
     }
 
     #[cfg(any(target_vendor = "apple", target_os = "linux"))]
-    fn matches_selection(self, stat: &rustix::fs::Stat) -> bool {
+    pub(super) fn same_version(self, other: Self) -> bool {
+        self.same_file(other) && self.mtime == other.mtime && self.ctime == other.ctime
+    }
+
+    #[cfg(any(target_vendor = "apple", target_os = "linux"))]
+    pub(super) fn matches_selection(self, stat: &rustix::fs::Stat) -> bool {
         self.matches_stat(stat)
             && i128::from(self.ctime.0) == i128::from(stat.st_ctime)
             && i128::from(self.ctime.1) == i128::from(stat.st_ctime_nsec)
@@ -151,7 +156,7 @@ mod native;
 #[cfg(any(target_vendor = "apple", target_os = "linux"))]
 pub(super) use native::{
     active_rename_target, list, move_destination, move_item, move_visible, move_visible_to, read,
-    rename_visible, restore, target,
+    rename_visible, reserves, restore, target,
 };
 
 #[cfg(not(any(target_vendor = "apple", target_os = "linux")))]

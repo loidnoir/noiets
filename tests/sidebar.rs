@@ -2,6 +2,41 @@
 fn main() {}
 
 #[cfg(target_os = "macos")]
+const NOTES_TOP: u32 = 38;
+#[cfg(target_os = "macos")]
+const NOTE_HEIGHT: u32 = 94;
+
+#[cfg(target_os = "macos")]
+fn pane_edges(width: f32) -> [f32; 2] {
+    let navigation = width * (238. / 1120.);
+    [navigation, navigation + width * (304. / 1120.)]
+}
+
+#[cfg(target_os = "macos")]
+fn filter_visible(
+    app: &mut gpui::HeadlessAppContext,
+    shell: gpui::AnyWindowHandle,
+    width: u32,
+) -> gpui::Result<bool> {
+    let image = app.capture_screenshot(shell)?;
+    let scale = image.width() / width;
+    let x = (pane_edges(width as f32)[1].round() as u32 - 25) * scale;
+    let bg = image[(x, 44 * scale)];
+    let visible = (55 * scale..71 * scale).all(|y| image[(x, y)] != bg);
+    if visible {
+        let mut field = (44 * scale..83 * scale).filter(|&y| image[(x, y)] != bg);
+        let top = field.next().unwrap();
+        let bottom = field.next_back().unwrap();
+        assert!(
+            (29 * scale..=31 * scale).contains(&(bottom - top + 1))
+                && ((top + bottom) / 2).abs_diff(63 * scale) <= scale,
+            "Search filter must be centered at y=63"
+        );
+    }
+    Ok(visible)
+}
+
+#[cfg(target_os = "macos")]
 fn main() -> gpui::Result<()> {
     use gpui::{
         AppContext, HeadlessAppContext, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
@@ -12,7 +47,8 @@ fn main() -> gpui::Result<()> {
     use noiets_editor::theme;
     use noiets_store::{LayoutStore, SavedLayout};
     use std::{fs, path::Path};
-    const DARK_LIST_BG: u32 = 0x1e1f21;
+    const DARK_BG: u32 = 0x222222;
+    const LIGHT_BG: u32 = 0xf4f4f4;
     sidebar_resize()?;
     let root = tempfile::tempdir()?;
     let cache = tempfile::tempdir()?;
@@ -56,8 +92,10 @@ fn main() -> gpui::Result<()> {
         noiets::bind_keys(cx);
         theme::register_fonts(cx)
     })?;
-    for width in [1120., 800., 640., 360., 400.] {
-        let narrow = width <= 400.;
+    for width in [1120., 800., 640., 425., 400., 360.] {
+        let narrow = width <= 425.;
+        let [nav_width, list_edge] = pane_edges(width);
+        let (origin, end) = (nav_width.round() as u32, list_edge.round() as u32);
         let mut vault = Vault::with_cache(&dir, cache.path())?;
         vault.open_note("Notes/Log.md")?;
         let shell = app.open_window(size(px(width), px(550.)), |w, cx| {
@@ -86,165 +124,193 @@ fn main() -> gpui::Result<()> {
                 image.save(output.join(format!("sidebar-{width}-{name}.png")))?;
             }
             let scale = image.width() / width as u32;
-            let left = image.width() * 12 / 100 + 2 * scale;
-            let right = image.width() * 32 / 100 - 2 * scale;
-            let mut date_ink = (left..right).filter(|&x| {
-                (224 * scale..239 * scale)
-                    .any(|y| (0..3).any(|c| image[(x, y)][c].abs_diff(image[(left, y)][c]) > 32))
-            });
-            let date_span = date_ink
-                .next()
-                .map_or(0, |first| date_ink.next_back().unwrap_or(first) - first + 1);
-            assert!(
-                date_span >= 60 * scale,
-                "clipped 17.09.2026 at {width}px ({name}): {}px of ink",
-                date_span as f32 / scale as f32
-            );
             let pixel = |x: u32, y: u32| image[(x * scale, y * scale)].0;
-            let origin = width as u32 * 12 / 100;
-            let list_bg = if colors == theme::KODA_MOSS {
-                let sidebar = pixel(3, 480);
-                assert_eq!(sidebar, [0x23, 0x24, 0x27, 255], "tree at {width}px");
-                assert_eq!(pixel(width as u32 - 5, 480), sidebar, "editor at {width}px");
-                DARK_LIST_BG
-            } else {
-                colors.bg
-            };
-            assert_eq!(
-                pixel(origin + 3, 480),
-                u32::from(gpui::rgb(list_bg)).to_be_bytes(),
-                "note list at {width}px"
-            );
-            let heading = (colors.heading << 8).to_be_bytes();
-            let mut age_ink = (left..right).filter(|&x| {
-                (132 * scale..141 * scale)
-                    .any(|y| (0..3).all(|c| image[(x, y)][c].abs_diff(heading[c]) <= 6))
-            });
-            let age_span = age_ink.next().map_or(0, |first| {
-                (age_ink.next_back().unwrap_or(first) - first + 1) / scale
-            });
-            assert!(
-                (if narrow { 10..=17 } else { 60..=70 }).contains(&age_span),
-                "expected {} at {width}px ({name}), got {age_span}px of time ink",
-                if narrow { "5h" } else { "5 hours ago" }
-            );
-            let badge_x = origin
-                + if narrow {
-                    41
-                } else if width == 640. {
-                    100
-                } else {
-                    113
-                };
             let distance =
                 |a: [u8; 4], b: [u8; 4]| (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap();
-            let badge_bg = pixel(origin + 2, 129);
-            let fill = pixel(badge_x, 129);
-            let border = pixel(badge_x, 128);
-            assert!(
-                distance(fill, badge_bg) >= 10
-                    && distance(border, badge_bg) > distance(fill, badge_bg) + 20,
-                "{} needs a tinted fill and a stronger border at {width}px ({name})",
-                if width >= 800. {
-                    "tag badge"
-                } else {
-                    "+1 badge"
-                }
-            );
-            assert!(
-                (badge_x - 7..badge_x + 7)
-                    .any(|x| (132..140).any(|y| distance(pixel(x, y), fill) > 55)),
-                "missing badge label at {width}px ({name})"
-            );
-            if matches!(width as u32, 800 | 1120) {
-                let marker = (colors.marker << 8).to_be_bytes();
-                let is_marker = |x, y| pixel(origin + x, y)[..3] == marker[..3];
+            let rgba = |color: gpui::Rgba| u32::from(color).to_be_bytes();
+            let bg = gpui::rgb(if name == "dark" { DARK_BG } else { LIGHT_BG });
+            let tree_bg = bg.blend(gpui::rgb(colors.marker).opacity(0.08));
+            for (pane, x, expected) in [
+                ("tree", origin / 2, tree_bg),
+                ("list", (origin + end) / 2, bg),
+                ("editor", width as u32 - 5, bg),
+            ] {
                 assert!(
-                    is_marker(90, 416)
-                        && is_marker(110, 416)
-                        && pixel(origin + 94, 418) == pixel(origin + 2, 418)
-                        && is_marker(97, 418),
-                    "1 of 4 must leave the first quarter hollow and fill the remaining three quarters at {width}px ({name})"
+                    distance(pixel(x, 480), rgba(expected)) <= 1,
+                    "{pane} background at {width}px ({name}): {:?} != {:?}",
+                    pixel(x, 480),
+                    rgba(expected)
                 );
-                let count_color = (colors.text << 8).to_be_bytes();
-                let end = (origin + 161).min(width as u32 * 32 / 100 - 14);
-                let mut count_ink = (origin + 122..end)
-                    .filter(|&x| (413..424).any(|y| distance(pixel(x, y), count_color) <= 20));
-                let count_span = count_ink.next().map_or(0, |first| {
-                    count_ink.next_back().unwrap_or(first) - first + 1
-                });
-                let (label, expected) = if width == 1120. {
-                    ("1 of 4", 27..=35)
-                } else {
+            }
+            for row in 1..=2 {
+                let y = NOTES_TOP + row * NOTE_HEIGHT - 1;
+                let x = end - 5;
+                assert!(
+                    distance(pixel(x, y), rgba(bg)) >= 8
+                        && [y - 2, y + 2].into_iter().all(|y| pixel(x, y) == rgba(bg)),
+                    "expected a {NOTE_HEIGHT}px note row after the {NOTES_TOP}px titlebar at {width}px ({name})"
+                );
+            }
+            let ink_bounds = |cols: std::ops::Range<u32>, rows: std::ops::Range<u32>, color| {
+                let mut ink =
+                    cols.filter(|&x| rows.clone().any(|y| distance(pixel(x, y), color) <= 20));
+                ink.next()
+                    .map(|first| (first, ink.next_back().unwrap_or(first)))
+            };
+            let detail =
+                |row| NOTES_TOP + row * NOTE_HEIGHT + 40..NOTES_TOP + row * NOTE_HEIGHT + 55;
+            let cols = origin + 3..end - 3;
+            let heading = rgba(gpui::rgb(colors.heading));
+            let (left, right) =
+                ink_bounds(cols.clone(), detail(1), heading).expect("missing explicit date");
+            let date_span = right - left + 1;
+            assert!(
+                date_span >= 60,
+                "clipped 17.09.2026 at {width}px ({name}): {date_span}px"
+            );
+            let (age_left, age_right) =
+                ink_bounds(cols.clone(), detail(0), heading).expect("missing compact age");
+            let age_span = age_right - age_left + 1;
+            assert!(
+                (10..=17).contains(&age_span),
+                "expected 5h at {width}px ({name}), got {age_span}px of time ink"
+            );
+            let muted = rgba(gpui::rgb(colors.muted));
+            if width >= 400. {
+                let tag_cols = age_right + 4..end - 10;
+                let tag_ink = detail(0)
+                    .flat_map(|y| tag_cols.clone().map(move |x| (x, y)))
+                    .map(|(x, y)| pixel(x, y))
+                    .max_by_key(|&p| distance(p, rgba(bg)))
+                    .unwrap();
+                let tag_color = gpui::rgba(u32::from_be_bytes(tag_ink));
+                let tag_fill = rgba(bg.blend(tag_color.opacity(0.08)));
+                let fill_cols = tag_cols
+                    .clone()
+                    .filter(|&x| distance(pixel(x, detail(0).start), tag_fill) <= 2)
+                    .count();
+                assert!(
+                    distance(tag_ink, rgba(bg)) > 50 && (32..=56).contains(&fill_cols),
+                    "expected an 8%-tinted tag pill at {width}px ({name}), got {fill_cols}px of fill"
+                );
+                assert!(
+                    tag_cols
+                        .clone()
+                        .all(
+                            |x| (detail(0).start - 2..detail(0).start + 3).all(|y| distance(
+                                pixel(x, y),
+                                rgba(bg)
+                            ) <= distance(
+                                tag_fill,
+                                rgba(bg)
+                            ) + 2)
+                        ),
+                    "tag pill must not have a border at {width}px ({name})"
+                );
+            }
+            if width >= 425. {
+                let detail_rows = detail(3);
+                let mut search_rows =
+                    detail_rows.start..detail_rows.end + if narrow { 19 } else { 0 };
+                let selected_bg = bg.blend(gpui::rgb(colors.heading).opacity(0.20));
+                let track = rgba(selected_bg.blend(gpui::rgb(colors.marker).opacity(0.25)));
+                let track_at = |x, y| distance(pixel(x, y), track) <= 2;
+                let filled_at = |x, y| distance(pixel(x, y), muted) <= 2;
+                let bar_cols = age_right + 4..(age_right + 51).min(end - 4);
+                let top = search_rows
+                    .find(|&y| bar_cols.clone().filter(|&x| track_at(x, y)).count() >= 25)
+                    .unwrap_or_else(|| panic!("missing 1-of-4 progress bar at {width}px ({name})"));
+                let details = top - 5..top + 11;
+                let center = top + 2;
+                let track_left = bar_cols.clone().find(|&x| track_at(x, center)).unwrap();
+                let track_right = (track_left..end).find(|&x| !track_at(x, center)).unwrap();
+                let fill_left = (track_left - 12..track_left)
+                    .find(|&x| filled_at(x, center))
+                    .expect("missing muted fill on the left end of the progress bar");
+                let track_height = details
+                    .clone()
+                    .filter(|&y| track_at(track_right - 6, y))
+                    .count();
+                assert!(
+                    (36..=39).contains(&(track_right - fill_left))
+                        && (8..=11).contains(&(track_left - fill_left))
+                        && track_height == 6
+                        && !filled_at(fill_left, center - 2),
+                    "expected a 38×6 rounded bar filled from the left by 1/4 at {width}px ({name}): {fill_left}..{track_left}..{track_right}, height {track_height}"
+                );
+                let (count_left, count_right) = ink_bounds(
+                    track_right + 3..(track_right + 40).min(end - 3),
+                    details.clone(),
+                    rgba(gpui::rgb(colors.text)),
+                )
+                .expect("missing task count");
+                let count_span = count_right - count_left + 1;
+                let (count, expected) = if narrow {
                     ("1/4", 13..=22)
+                } else {
+                    ("1 of 4", 27..=35)
                 };
                 assert!(
                     expected.contains(&count_span),
-                    "expected {label} at {width}px ({name}), got {count_span}px of count ink"
+                    "expected {count} at {width}px ({name}), got {count_span}px of count ink"
                 );
-            }
-            if width == 800. {
-                let y = 334 * scale;
-                let bg = image[(left, y)];
-                let has_ink = |x| image[(x, y)] != bg;
-                let edges = ((origin + 82) * scale..right)
-                    .filter(|&x| has_ink(x - 1) != has_ink(x))
-                    .collect::<Vec<_>>();
-                let &[tag_left, tag_right, overflow_left, overflow_right] = edges.as_slice() else {
-                    panic!(
-                        "expected a tag followed by +1 at {width}px ({name}), got edges {edges:?}"
+                if width == 800. {
+                    let (left, right) =
+                        ink_bounds(count_right + 15..end - 8, details.clone(), muted)
+                            .expect("missing +N after the visible tag");
+                    assert!(
+                        (12..=18).contains(&(right - left + 1))
+                            && (left..=right)
+                                .all(|x| distance(pixel(x, details.start), rgba(selected_bg)) <= 1),
+                        "expected plain muted +N at {width}px ({name})"
                     );
-                };
-                let muted = gpui::rgb(colors.muted);
-                let fill = u32::from(gpui::rgb(list_bg).blend(muted.opacity(0.15))).to_be_bytes();
-                let muted_text = u32::from(muted).to_be_bytes();
-                let has_overflow_label = (overflow_left + 5 * scale..overflow_right - 5 * scale)
-                    .any(|x| {
-                        (331 * scale..338 * scale)
-                            .any(|y| distance(image[(x, y)].0, muted_text) <= 6)
-                    });
-                assert!(
-                    distance(image[((tag_left + tag_right) / 2, 329 * scale)].0, fill) > 5
-                        && distance(
-                            image[((overflow_left + overflow_right) / 2, 329 * scale)].0,
-                            fill
-                        ) <= 2
-                        && has_overflow_label,
-                    "expected a colored tag followed by a labeled muted overflow badge ({name})"
-                );
-                let padding_edge = (width as u32 * 32 / 100 - 14) * scale;
-                assert!(
-                    (padding_edge - 3 * scale..=padding_edge).contains(&overflow_right)
-                        && (23 * scale..=25 * scale).contains(&(overflow_right - overflow_left))
-                        && distance(image[(overflow_right - scale, y)].0, fill) > 20,
-                    "expected a full +1 badge against the padding edge at {padding_edge}, got {overflow_left}..{overflow_right} ({name})"
-                );
+                }
             }
             if narrow {
                 continue;
             }
             if width == 1120. {
-                for (pane, span) in [("list", 146..348), ("editor", 370..1108)] {
+                for (pane, span) in [("list", cols.clone()), ("editor", end + 4..1108)] {
                     let bg = image[(span.start * scale, 14 * scale)];
                     let has_ink = (span.start * scale..span.end * scale)
                         .any(|x| (14 * scale..34 * scale).any(|y| image[(x, y)] != bg));
                     assert!(!has_ink, "{pane} titlebar should be empty ({name})");
                 }
-                let layout = (colors.layout << 8).to_be_bytes();
-                for (part, span) in [("icon", 8..30), ("label", 30..112)] {
+                let last_ink_row = |cols: std::ops::Range<u32>, fill| {
+                    (50..77)
+                        .rev()
+                        .find(|&y| cols.clone().any(|x| distance(pixel(x, y), fill) > 34))
+                };
+                let baselines = [
+                    last_ink_row(40..50, rgba(tree_bg)),
+                    last_ink_row(cols.clone(), rgba(bg)),
+                    last_ink_row(end + 36..end + 140, rgba(bg)),
+                ];
+                assert!(
+                    baselines.iter().all(|y| matches!(y, Some(66..=70)))
+                        && baselines.iter().max().unwrap().unwrap()
+                            - baselines.iter().min().unwrap().unwrap()
+                            <= 1,
+                    "Templates, first note title, and document header must share a baseline near y=68 ({name}): {baselines:?}"
+                );
+                for (part, span, color) in [
+                    ("icon", 8..34, colors.layout),
+                    ("label", 36..126, colors.text),
+                ] {
+                    let layout = (color << 8).to_be_bytes();
                     assert!(
                         (span.start * scale..span.end * scale).any(|x| (153 * scale..171 * scale)
                             .any(|y| distance(image[(x, y)].0, layout) <= 6)),
-                        "layout {part} should use the layout accent ({name})"
+                        "wrong color for layout {part} ({name})"
                     );
                 }
                 let mut ink = false;
-                for y in 151 * scale..165 * scale {
-                    for x in 146 * scale..348 * scale {
+                for y in (NOTES_TOP + 61) * scale..(NOTES_TOP + 76) * scale {
+                    for x in cols.start * scale..cols.end * scale {
                         let fallback = image[(x, y)];
-                        ink |= fallback != image[(146 * scale, y)];
+                        ink |= fallback != image[(cols.start * scale, y)];
                         assert_eq!(
-                            image[(x, y + 94 * scale)],
+                            image[(x, y + NOTE_HEIGHT * scale)],
                             fallback,
                             "description should match the blank-description fallback"
                         );
@@ -274,7 +340,7 @@ fn main() -> gpui::Result<()> {
                     for row in 0..if shortcut == "cmd-p" { 3 } else { 2 } {
                         let center = 171 + row * 42;
                         let color = match (shortcut, row) {
-                            ("cmd-o", 0) => Some(layout),
+                            ("cmd-o", 0) => Some((colors.layout << 8).to_be_bytes()),
                             ("cmd-o", _) => Some((colors.muted << 8).to_be_bytes()),
                             _ => None,
                         };
@@ -298,9 +364,10 @@ fn main() -> gpui::Result<()> {
                     }
                     press(&mut app, "escape")?;
                 }
-                for (row, icon, label, icon_min, label_min) in
-                    [(62, 8..29, 29..100, 14, 33), (234, 18..39, 39..100, 16, 18)]
-                {
+                for (row, icon, label, icon_min, label_min) in [
+                    (118, 14..34, 40..104, 14, 33),
+                    (234, 29..49, 55..113, 16, 18),
+                ] {
                     let ink_width = |span: std::ops::Range<u32>| {
                         let mut ink = (span.start * scale..span.end * scale).filter(|&x| {
                             ((row - 12) * scale..(row + 12) * scale).any(|y| {
@@ -319,7 +386,7 @@ fn main() -> gpui::Result<()> {
             }
             let icon_left = |row| {
                 let y = image.height() * row / 550;
-                (0..image.width() * 12 / 100)
+                (0..origin * scale)
                     .find(|&x| image[(x, y)] != image[(0, y)])
                     .unwrap()
             };
@@ -333,15 +400,15 @@ fn main() -> gpui::Result<()> {
                 "subfolders must be indented"
             );
             let y = image.height() - 20;
-            for percent in [12, 32] {
-                let x = image.width() * percent / 100;
-                if width * 0.12 < 80. && percent == 12 {
+            for edge in [origin, end] {
+                let x = edge * scale;
+                if nav_width < 80. && edge == origin {
                     assert!((x - 3..=x + 1).all(|i| image[(i, 20)] == image[(x + 5, 20)]));
                 }
                 assert!(
                     (x - 3..=x + 1).any(|i| image[(i, y)] != image[(x - 5, y)]
                         && image[(i, y)] != image[(x + 5, y)]),
-                    "missing divider at {percent}% of {width}px"
+                    "missing divider at {edge}px in {width}px window"
                 );
             }
         }
@@ -385,8 +452,8 @@ fn main() -> gpui::Result<()> {
                 w.draw(cx).clear(cx);
             })
         };
-        let nav_width = width * 0.12;
-        let arrow_x = nav_width - 15.;
+        let arrow_x = nav_width - (nav_width * 0.04).min(9.) - (nav_width * 0.025).min(5.) - 9.;
+        let label_end = arrow_x.round() as u32 - 10;
         let arrow_ink = |app: &mut HeadlessAppContext, row: u32| -> gpui::Result<Vec<(u32, u32)>> {
             let image = app.capture_screenshot(shell.into())?;
             let left = ((arrow_x - 6.) / width * image.width() as f32) as u32;
@@ -407,15 +474,28 @@ fn main() -> gpui::Result<()> {
             let image = app.capture_screenshot(shell.into())?;
             let mut pixels = Vec::new();
             for y in image.height() * y1 / 550..image.height() * y2 / 550 {
-                for x in image.width() * x1 / 100..image.width() * x2 / 100 {
+                let scale = image.width() / width as u32;
+                for x in x1 * scale..x2 * scale {
                     pixels.push(image[(x, y)]);
                 }
             }
             Ok(pixels)
         };
-        let list_rows = |app: &mut HeadlessAppContext| pixels(app, 13, 31, 96, 420);
-        let row_fill = |app: &mut HeadlessAppContext, y: u32| pixels(app, 10, 11, y - 11, y - 9);
-        let root_label = |app: &mut HeadlessAppContext| pixels(app, 1, 9, 197, 215);
+        let list_rows = |app: &mut HeadlessAppContext| {
+            pixels(
+                app,
+                origin + 3,
+                end - 3,
+                NOTES_TOP,
+                NOTES_TOP + 4 * NOTE_HEIGHT,
+            )
+        };
+        let row_fill = |app: &mut HeadlessAppContext, y: u32| {
+            pixels(app, origin - 24, origin - 22, y - 11, y - 9)
+        };
+        let root_label = |app: &mut HeadlessAppContext| pixels(app, 4, label_end, 197, 215);
+        let search_field =
+            |app: &mut HeadlessAppContext| filter_visible(app, shell.into(), width as u32);
         let shape = |ink: &[(u32, u32)], name| {
             assert!(!ink.is_empty(), "missing {name} chevron ink");
             let w = ink.iter().map(|&(x, _)| x);
@@ -436,9 +516,9 @@ fn main() -> gpui::Result<()> {
             app.advance_clock(std::time::Duration::from_millis(ms));
             app.update_window(shell.into(), |_, w, cx| w.draw(cx).clear(cx))
         };
-        let subtree = |app: &mut HeadlessAppContext| pixels(app, 1, 9, 220, 300);
+        let subtree = |app: &mut HeadlessAppContext| pixels(app, 4, label_end, 220, 300);
         let notes_list = list_rows(&mut app)?;
-        let idle = row_fill(&mut app, 62)?;
+        let idle = row_fill(&mut app, 118)?;
         let active = row_fill(&mut app, 262)?;
         assert_ne!(active, idle, "active folder must have a fill");
         let label = root_label(&mut app)?;
@@ -516,7 +596,8 @@ fn main() -> gpui::Result<()> {
         app.update(|cx| cx.set_reduce_motion(false));
 
         move_to(&mut app, arrow_x, 262.)?;
-        let sibling = |app: &mut HeadlessAppContext, y: u32| pixels(app, 1, 9, y - 4, y + 4);
+        let sibling =
+            |app: &mut HeadlessAppContext, y: u32| pixels(app, 4, label_end, y - 4, y + 4);
         let zines = sibling(&mut app, 318)?;
         click(&mut app, arrow_x, 262.)?;
         advance(&mut app, 80)?;
@@ -543,7 +624,11 @@ fn main() -> gpui::Result<()> {
             Vault::with_cache(&dir, cache.path())?.current_path(),
             Some(Path::new("Notes/Log.md"))
         );
-        click(&mut app, width * 0.22, 126.)?;
+        click(
+            &mut app,
+            (nav_width + list_edge) / 2.,
+            (NOTES_TOP + NOTE_HEIGHT / 2) as f32,
+        )?;
         assert_eq!(
             Vault::with_cache(&dir, cache.path())?.current_path(),
             Some(Path::new("Notes/Meetings/Friday.md"))
@@ -551,41 +636,80 @@ fn main() -> gpui::Result<()> {
         move_to(&mut app, width * 0.5, 350.)?;
         assert_eq!(row_fill(&mut app, 262)?, idle, "old location kept its fill");
         let meetings = list_rows(&mut app)?;
-        click(&mut app, nav_width * 0.4, 62.)?;
+        assert!(
+            !search_field(&mut app)?,
+            "folder must not show Search filter"
+        );
+        let key = |app: &mut HeadlessAppContext, key| {
+            app.update_window(shell.into(), |_, w, cx| {
+                assert!(
+                    w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx),
+                    "unhandled key {key}"
+                );
+                w.draw(cx).clear(cx);
+            })
+        };
+        if width == 1120. {
+            key(&mut app, "cmd-f")?;
+            assert!(search_field(&mut app)?, "Cmd-F must show the folder filter");
+            key(&mut app, "escape")?;
+            assert!(
+                !search_field(&mut app)?,
+                "Escape must dismiss the folder filter"
+            );
+        }
+        click(&mut app, nav_width * 0.4, 118.)?;
         let trash = list_rows(&mut app)?;
         assert!(trash != meetings, "Trash must change the list location");
-        assert_eq!(row_fill(&mut app, 62)?, active, "active Trash fill");
-        click(&mut app, nav_width * 0.4, 118.)?;
+        assert_eq!(row_fill(&mut app, 118)?, active, "active Trash fill");
         assert!(
-            list_rows(&mut app)? == trash,
-            "Templates must stay disabled"
+            !search_field(&mut app)?,
+            "Trash must not show Search filter"
+        );
+        click(&mut app, nav_width * 0.4, 62.)?;
+        assert_eq!(row_fill(&mut app, 62)?, active, "active Templates fill");
+        assert!(
+            !search_field(&mut app)?,
+            "Templates should start in browse mode"
         );
         if width == 1120. {
-            let key = |app: &mut HeadlessAppContext, key| {
-                app.update_window(shell.into(), |_, w, cx| {
-                    assert!(w.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx));
-                    w.draw(cx).clear(cx);
-                })
-            };
+            key(&mut app, "cmd-f")?;
+            assert!(
+                search_field(&mut app)?,
+                "Templates must support scoped search"
+            );
+            key(&mut app, "escape")?;
+        }
+        if width == 1120. {
             key(&mut app, "cmd-p")?;
-            click(&mut app, 510., 293.)?;
+            click(&mut app, 510., 251.)?;
             key(&mut app, "enter")?;
             advance(&mut app, 220)?;
             let hidden = app.capture_screenshot(shell.into())?;
-            let edge = hidden.width() * 12 / 100;
+            let edge = origin * (hidden.width() / width as u32);
             assert!((edge - 3..=edge + 1).all(|i| hidden[(i, 20)] == hidden[(edge + 5, 20)]));
             for k in ["cmd-p", "s", "i", "d", "e", "enter"] {
                 key(&mut app, k)?;
             }
             advance(&mut app, 220)?;
-            click(&mut app, 85., 90.)?;
-            click(&mut app, width * 0.32 - 50., 95.)?;
+            click(&mut app, nav_width * 0.4, 90.)?;
+            assert!(search_field(&mut app)?, "Search must show its filter");
+            for letter in ["f", "e", "r", "r", "y"] {
+                key(&mut app, letter)?;
+            }
+            click(&mut app, list_edge - 50., 95.)?;
             for letter in ["l", "o", "g", "enter"] {
                 key(&mut app, letter)?;
             }
             let saved = layouts.load()?;
             assert_eq!(saved.len(), 2);
             assert_eq!(saved[1].name, "log");
+            assert_eq!(saved[1].query, "ferry");
+            click(&mut app, nav_width * 0.4, 162.)?;
+            assert!(
+                !search_field(&mut app)?,
+                "saved layout must not show Search filter"
+            );
             layouts.save(&saved[..1])?;
         }
         app.update_window(shell.into(), |_, w, _| w.remove_window())?;
@@ -644,7 +768,7 @@ fn main() -> gpui::Result<()> {
             if palette == theme::KODA_MOSS {
                 assert_eq!(
                     image[(970 * scale, 515 * scale)].0,
-                    u32::from(gpui::rgb(DARK_LIST_BG)).to_be_bytes(),
+                    u32::from(gpui::rgb(palette.table_bg)).to_be_bytes(),
                     "Vim indicator background"
                 );
             }
@@ -683,7 +807,8 @@ fn main() -> gpui::Result<()> {
             app.advance_clock(std::time::Duration::from_millis(ms));
             app.update_window(shell.into(), |_, w, cx| w.draw(cx).clear(cx))?;
             let image = app.capture_screenshot(shell.into())?;
-            Ok([60, 220, 660].map(|x| {
+            let [nav_edge, list_edge] = pane_edges(1000.).map(|x| x.round() as u32);
+            Ok([nav_edge / 2, (nav_edge + list_edge) / 2, 750].map(|x| {
                 image[(
                     x * image.width() / 1000,
                     image.height() - image.height() * 7 / 550,
@@ -747,13 +872,14 @@ fn main() -> gpui::Result<()> {
             w.draw(cx).clear(cx);
         })?;
         let bg = gpui::rgb(palette.bg);
-        let (nav, list) = if palette == theme::KODA_MOSS {
-            (bg, gpui::rgb(DARK_LIST_BG))
-        } else {
-            (bg.blend(gpui::rgb(palette.marker).opacity(0.08)), bg)
-        };
+        let nav = bg.blend(gpui::rgb(palette.marker).opacity(0.08));
+        let list_x = pane_edges(1000.)[0].round() as u32 + 5;
         let primary = gpui::rgb(palette.heading).opacity(0.20);
-        let (art, notes, day, log) = (234, 262, 282, 376);
+        let (art, notes) = (234, 262);
+        let (day, log) = (
+            NOTES_TOP + 2 * NOTE_HEIGHT + 5,
+            NOTES_TOP + 3 * NOTE_HEIGHT + 5,
+        );
         for (keys, tree, note) in [
             ("", None, log),
             ("ctrl-h k", None, day),
@@ -776,8 +902,8 @@ fn main() -> gpui::Result<()> {
             for (x, y, base, selected) in [
                 (70, art - 11, nav, tree == Some(art)),
                 (70, notes - 11, nav, tree.unwrap_or(notes) == notes),
-                (130, day, list, note == day),
-                (130, log, list, note == log),
+                (list_x, day, bg, note == day),
+                (list_x, log, bg, note == log),
             ] {
                 let actual = image[(x * scale, y * scale)].0;
                 let expected =
@@ -792,6 +918,7 @@ fn main() -> gpui::Result<()> {
     let status_settings = cache.path().join("vim.toml");
     for width in [360u32, 640, 1120] {
         let wide = width == 1120;
+        let [nav_edge, list_edge] = pane_edges(width as f32).map(|x| x.round() as u32);
         if wide {
             for n in 0..20 {
                 fs::create_dir(dir.join(format!("Scroll {n:02}")))?;
@@ -824,7 +951,7 @@ fn main() -> gpui::Result<()> {
         let status = |app: &mut HeadlessAppContext| -> gpui::Result<u32> {
             let image = app.capture_screenshot(shell.into())?;
             let scale = image.width() / width;
-            let start = width * 32 / 100;
+            let start = list_edge;
             let span = |left, right, rows: std::ops::Range<u32>| {
                 let mut ink = (left..right).filter(|&x| {
                     rows.clone()
@@ -856,9 +983,22 @@ fn main() -> gpui::Result<()> {
             status(&mut app)? >= normal + 16,
             "clipped NORMAL :42 at {width}px"
         );
-        for k in ["escape", "ctrl-h", "ctrl-h"] {
+        for k in ["escape", "ctrl-h"] {
             key(&mut app, k)?;
         }
+        if wide {
+            key(&mut app, "/")?;
+            assert!(
+                filter_visible(&mut app, shell.into(), width)?,
+                "Vim list / must show the folder filter"
+            );
+            key(&mut app, "escape")?;
+            assert!(
+                !filter_visible(&mut app, shell.into(), width)?,
+                "Escape must dismiss the Vim list filter"
+            );
+        }
+        key(&mut app, "ctrl-h")?;
         let tree = status(&mut app)?;
         assert!(tree >= normal + 26, "clipped TREE · NORMAL at {width}px");
         let region = |app: &mut HeadlessAppContext,
@@ -873,9 +1013,9 @@ fn main() -> gpui::Result<()> {
                 .collect())
         };
         if wide {
-            let nav = 12..width * 12 / 100 - 12;
+            let nav = 12..nav_edge - 12;
             let rows = region(&mut app, nav.clone(), 55..75)?;
-            let writing = width * 32 / 100 + 12..width - 12;
+            let writing = list_edge + 12..width - 12;
             let footer = region(&mut app, writing.clone(), 506..538)?;
             key(&mut app, "shift-g")?;
             assert_ne!(
@@ -889,14 +1029,24 @@ fn main() -> gpui::Result<()> {
                 "footer moved while scrolling"
             );
         } else {
-            let list = width * 12 / 100 + 3..width * 32 / 100 - 3;
-            let notes = region(&mut app, list.clone(), 96..420)?;
-            for k in ["g", "g", "enter"] {
+            let list = nav_edge + 3..list_edge - 3;
+            let rows = NOTES_TOP..NOTES_TOP + 4 * NOTE_HEIGHT;
+            let notes = region(&mut app, list.clone(), rows.clone())?;
+            for k in ["g", "g", "j", "enter"] {
+                key(&mut app, k)?;
+            }
+            let search = region(&mut app, list.clone(), rows.clone())?;
+            assert!(
+                search != notes && filter_visible(&mut app, shell.into(), width)?,
+                "tree gg did not select Search"
+            );
+            for k in ["ctrl-h", "g", "g", "j", "j", "enter"] {
                 key(&mut app, k)?;
             }
             assert!(
-                region(&mut app, list, 96..420)? != notes,
-                "tree keys did not select Trash"
+                region(&mut app, list, rows)? != search
+                    && !filter_visible(&mut app, shell.into(), width)?,
+                "tree gg j did not select Trash"
             );
         }
         app.update_window(shell.into(), |_, w, _| w.remove_window())?;
@@ -942,9 +1092,14 @@ fn sidebar_resize() -> gpui::Result<()> {
         cx.set_global(theme::KODA_GLADE);
         Ok(())
     })?;
-    let open = |app: &mut HeadlessAppContext, root: &Path, width| -> gpui::Result<_> {
-        let mut vault = Vault::with_cache(root, state.path())?;
-        vault.open_note("Home.md")?;
+    let open = |app: &mut HeadlessAppContext, path: &Path, width| -> gpui::Result<_> {
+        let vault = if path.is_file() {
+            Vault::open_file(path)?
+        } else {
+            let mut vault = Vault::with_cache(path, state.path())?;
+            vault.open_note("Home.md")?;
+            vault
+        };
         let shell = app.open_window(size(px(width), px(550.)), |w, cx| {
             cx.new(|cx| {
                 WritingWindow::with_layouts_and_settings(
@@ -1011,13 +1166,20 @@ fn sidebar_resize() -> gpui::Result<()> {
     };
     let focus = app.update_window(shell, |_, w, cx| w.focused(cx))?;
     assert!(focus.is_some());
-    dividers(&mut app, shell, 1000, [120, 320])?;
-    event(&mut app, shell, down(120., 100.))?;
-    event(&mut app, shell, up(120., 100.))?;
+    let [nav_edge, list_edge] = pane_edges(1000.);
+    dividers(
+        &mut app,
+        shell,
+        1000,
+        [nav_edge, list_edge].map(|x| x.round() as u32),
+    )?;
+    event(&mut app, shell, down(nav_edge, 100.))?;
+    event(&mut app, shell, up(nav_edge, 100.))?;
     assert_eq!(fs::read_to_string(&settings)?, initial);
-    event(&mut app, shell, down(120., 100.))?;
+    event(&mut app, shell, down(nav_edge, 100.))?;
     event(&mut app, shell, drag(190., 170.))?;
-    dividers(&mut app, shell, 1000, [190, 390])?;
+    let shifted_list = 190. + list_edge - nav_edge;
+    dividers(&mut app, shell, 1000, [190, shifted_list.round() as u32])?;
     assert_eq!(fs::read_to_string(&settings)?, initial);
     event(&mut app, shell, up(190., 570.))?;
     let after_navigation = fs::read_to_string(&settings)?;
@@ -1027,7 +1189,7 @@ fn sidebar_resize() -> gpui::Result<()> {
         (Some(Percent(19.)), None)
     );
 
-    event(&mut app, shell, down(390., 23.))?;
+    event(&mut app, shell, down(shifted_list, 23.))?;
     event(&mut app, shell, drag(475., 170.))?;
     dividers(&mut app, shell, 1000, [190, 475])?;
     assert_eq!(fs::read_to_string(&settings)?, after_navigation);
@@ -1063,24 +1225,32 @@ fn sidebar_resize() -> gpui::Result<()> {
         let scale = image.width() / 1000;
         let x = (0..700 * scale)
             .rev()
-            .find(|&x| (88 * scale..110 * scale).any(|y| image[(x, y)].0[0] < 120))
+            .find(|&x| (52 * scale..110 * scale).any(|y| image[(x, y)].0[0] < 120))
             .expect("visible first line");
         Ok(x as f32 / scale as f32)
     };
-    let check_padding = |app: &mut HeadlessAppContext, shell, width| -> gpui::Result<()> {
+    let rule_bounds = |app: &mut HeadlessAppContext, shell, width| -> gpui::Result<_> {
         let image = app.capture_screenshot(shell)?;
         let scale = image.width() / width;
-        let mut rule = (0..image.width())
-            .filter(|&x| (140 * scale..146 * scale).any(|y| image[(x, y)] != image[(0, y)]));
-        let left = rule.next().unwrap();
+        let image = &image;
+        let ink = |y| (0..image.width()).filter(move |&x| image[(x, y)] != image[(0, y)]);
+        let y = (88 * scale..153 * scale)
+            .max_by_key(|&y| ink(y).count())
+            .unwrap();
+        let mut rule = ink(y);
+        let left = rule.next().expect("missing horizontal rule");
         let right = image.width() - rule.next_back().unwrap() - 1;
-        for margin in [left, right] {
+        Ok((y / scale, [left, right], scale))
+    };
+    let check_padding = |app: &mut HeadlessAppContext, shell, width| -> gpui::Result<u32> {
+        let (y, margins, scale) = rule_bounds(app, shell, width)?;
+        for margin in margins {
             assert!(
-                margin.abs_diff(image.width() / 10) <= scale,
+                margin.abs_diff(width * scale / 10) <= scale,
                 "margin {margin} at {width}px"
             );
         }
-        Ok(())
+        Ok(y)
     };
     let open_edge = writing_edge(&mut app, 0)?;
     let closed_edge = open_edge - (490. + 24. - 100.);
@@ -1097,13 +1267,13 @@ fn sidebar_resize() -> gpui::Result<()> {
     dividers(&mut app, shell, 1000, [210, 510])?;
     event(&mut app, shell, up(190., 100.))?;
     assert_eq!(writing_edge(&mut app, 220)?, closed_edge);
-    check_padding(&mut app, shell, 1000)?;
+    let rule_y = check_padding(&mut app, shell, 1000)?;
     let hidden = app.capture_screenshot(shell)?;
     let scale = hidden.width() / 1000;
     let ink = |y| (100 * scale..900 * scale).any(|x| hidden[(x, y)].0[0] < 120);
-    assert!((198 * scale..220 * scale).any(ink));
+    assert!(((rule_y + 54) * scale..(rule_y + 76) * scale).any(ink));
     assert!(
-        !(220 * scale..242 * scale).any(ink),
+        !((rule_y + 76) * scale..(rule_y + 98) * scale).any(ink),
         "paragraph should fit on two lines"
     );
     assert_eq!(
@@ -1124,8 +1294,15 @@ fn sidebar_resize() -> gpui::Result<()> {
     assert_eq!(writing_edge(&mut app, 0)?, open_edge);
     dividers(&mut app, shell, 1000, [190, 490])?;
     app.update_window(shell, |_, w, _| w.remove_window())?;
+    let standalone = open(&mut app, &second.path().join("Home.md"), 1000.)?;
+    let (standalone_y, _, _) = rule_bounds(&mut app, standalone, 1000)?;
+    assert!(
+        (140..=146).contains(&standalone_y) && standalone_y.abs_diff(rule_y + 36) <= 1,
+        "standalone editor spacing changed: rule at y={standalone_y}, vault y={rule_y}"
+    );
+    app.update_window(standalone, |_, w, _| w.remove_window())?;
     let narrow = open(&mut app, second.path(), 360.)?;
-    dividers(&mut app, narrow, 360, [60, 160])?;
+    dividers(&mut app, narrow, 360, [72, 170])?;
     toggle(&mut app, narrow)?;
     check_padding(&mut app, narrow, 360)?;
     app.update_window(narrow, |_, w, _| w.remove_window())?;
@@ -1151,16 +1328,16 @@ fn sidebar_resize() -> gpui::Result<()> {
     event(&mut app, wide, up(-20., 300.))?;
     event(&mut app, wide, down(408., 300.))?;
     event(&mut app, wide, drag(1180., 300.))?;
-    dividers(&mut app, wide, 1120, [72, 647])?;
+    dividers(&mut app, wide, 1120, [72, 588])?;
     event(&mut app, wide, up(1180., 300.))?;
     let prefs = Settings::load(&settings)?;
     assert_eq!(
         (prefs.navigation_width, prefs.notes_width),
-        (Some(Percent(6.429)), Some(Percent(51.339)))
+        (Some(Percent(6.429)), Some(Percent(46.073)))
     );
     fs::File::open(&settings)?.set_modified(std::time::SystemTime::UNIX_EPOCH)?;
     let modified = fs::metadata(&settings)?.modified()?;
-    event(&mut app, wide, down(647., 300.))?;
+    event(&mut app, wide, down(588., 300.))?;
     event(&mut app, wide, up(1180., 300.))?;
     assert_eq!(fs::metadata(&settings)?.modified()?, modified);
     Ok(())
@@ -1214,7 +1391,7 @@ fn vim_sidebar() -> gpui::Result<()> {
     shell.simulate_input("Details");
     shell.simulate_keystroke("enter");
     assert_eq!(current(), Path::new("Work/Plan.md"));
-    shell.simulate_keystrokes("escape g g enter");
+    shell.simulate_keystrokes("escape g g j enter");
     assert_eq!(current(), Path::new("Work/Team/Details.md"));
     assert_eq!(fs::read_to_string(dir.join("Home.md"))?, table);
     shell.simulate_keystrokes("cmd-p v i m enter");

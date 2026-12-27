@@ -15,9 +15,13 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::{PartialRelocation, RenameBaseline, TrashEntry, TrashTarget};
 use crate::{
-    NoteSummary, Vault,
-    native_fs::{DIRECTORY, exact_directory, names, require_exact_name, visible},
+    NoteSummary, TEMPLATES, Vault, is_template,
+    native_fs::{
+        DIRECTORY, exact_directory, names, open_regular_file, require_exact_name, vault_directory,
+        visible,
+    },
     storage::markdown,
+    templates::native as templates,
 };
 
 mod relocation;
@@ -42,7 +46,11 @@ impl Location {
     }
 
     fn visible_at(anchor: &OwnedFd, path: &Path) -> io::Result<Self> {
-        let parent = exact_directory(anchor, path.parent().ok_or_else(invalid_path)?)?;
+        let parent = if is_template(path) {
+            templates::directory(anchor)?
+        } else {
+            exact_directory(anchor, path.parent().ok_or_else(invalid_path)?)?
+        };
         let name = path.file_name().ok_or_else(invalid_path)?;
         require_exact_name(&parent, name)?;
         Ok(Self {
@@ -60,19 +68,7 @@ impl Location {
     }
 
     fn open_note(&self) -> io::Result<File> {
-        if kind(&self.stat()?) != FileType::RegularFile {
-            return Err(invalid_path());
-        }
-        let file = File::from(fs::openat(
-            &self.parent,
-            &self.name,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?);
-        if !file.metadata()?.is_file() {
-            return Err(invalid_path());
-        }
-        Ok(file)
+        open_regular_file(&self.parent, &self.name, OFlags::RDONLY)
     }
 
     fn rename_to(&self, target: &Self) -> io::Result<()> {
@@ -170,14 +166,6 @@ impl Drop for RestoreParents {
     }
 }
 
-fn vault_directory(root: &Path) -> io::Result<OwnedFd> {
-    directory(
-        &fs::open("/", DIRECTORY, Mode::empty())?,
-        root.strip_prefix("/").map_err(io::Error::other)?,
-        None,
-    )
-}
-
 fn kind(stat: &Stat) -> FileType {
     FileType::from_raw_mode(stat.st_mode)
 }
@@ -229,7 +217,7 @@ fn entry(
     let location = Location::at(trash, &id, None)?;
     let stat = location.stat()?;
     let is_folder = match kind(&stat) {
-        FileType::Directory => true,
+        FileType::Directory if !is_template(&original) => true,
         FileType::RegularFile if markdown(&original) => false,
         _ => return Ok(None),
     };
@@ -265,6 +253,25 @@ fn bucket_item(managed: &OwnedFd, bucket: &Path, depth: usize) -> io::Result<Opt
     let mut original = PathBuf::new();
     for level in 0..depth {
         let names = names(&dir)?;
+        if depth == 2 && level == 0 && names.is_empty() {
+            match templates::directory(&dir) {
+                Ok(templates) => {
+                    original.push(TEMPLATES);
+                    dir = templates;
+                    continue;
+                }
+                Err(err)
+                    if err.kind() == io::ErrorKind::NotFound
+                        || matches!(
+                            Errno::from_io_error(&err),
+                            Some(Errno::NOTDIR | Errno::LOOP)
+                        ) =>
+                {
+                    return Ok(None);
+                }
+                Err(err) => return Err(err),
+            }
+        }
         let [name] = names.as_slice() else {
             return Ok(None);
         };
@@ -276,6 +283,9 @@ fn bucket_item(managed: &OwnedFd, bucket: &Path, depth: usize) -> io::Result<Opt
                 Err(err) => return Err(err.into()),
             };
         }
+    }
+    if original.starts_with(TEMPLATES) && !is_template(&original) {
+        return Ok(None);
     }
     Ok(Some(original))
 }
@@ -346,7 +356,7 @@ fn stored_location(root: &Path, dir: &OwnedFd, entry: &TrashEntry) -> io::Result
 }
 
 pub(crate) fn read(root: &Path, entry: &TrashEntry, path: &Path) -> io::Result<String> {
-    let path = visible_path(path)?;
+    let path = item_path(path)?;
     if !markdown(&path) {
         return Err(invalid_path());
     }
@@ -468,11 +478,19 @@ fn relocate_checked<T>(
     }
 }
 
+fn item_path(path: &Path) -> io::Result<PathBuf> {
+    if is_template(path) {
+        Ok(path.components().collect())
+    } else {
+        visible_path(path)
+    }
+}
+
 pub(crate) fn target(root: &Path, path: &Path) -> io::Result<TrashTarget> {
-    let path = visible_path(path)?;
+    let path = item_path(path)?;
     let stat = Location::visible_at(&vault_directory(root)?, &path)?.stat()?;
     let is_folder = match kind(&stat) {
-        FileType::Directory => true,
+        FileType::Directory if !is_template(&path) => true,
         FileType::RegularFile if markdown(&path) => false,
         _ => return Err(invalid_path()),
     };
@@ -486,6 +504,15 @@ pub(crate) fn target(root: &Path, path: &Path) -> io::Result<TrashTarget> {
 }
 
 pub(crate) fn move_item(vault: &mut Vault, item: &TrashTarget, save_dirty: bool) -> io::Result<()> {
+    move_item_with_save(vault, item, save_dirty, Vault::save_draft)
+}
+
+fn move_item_with_save(
+    vault: &mut Vault,
+    item: &TrashTarget,
+    save_dirty: bool,
+    mut save: impl FnMut(&mut Vault, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     if item.rename_baseline.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -548,12 +575,15 @@ pub(crate) fn move_item(vault: &mut Vault, item: &TrashTarget, save_dirty: bool)
         let target =
             Location::at(&fd, &stored, Some(Mode::RWXU)).map_err(RelocationError::NotMoved)?;
         for note in &dirty {
-            vault.save_draft(note).map_err(RelocationError::NotMoved)?;
+            save(vault, note).map_err(RelocationError::NotMoved)?;
         }
         let refreshed = source.stat().map_err(RelocationError::NotMoved)?;
-        if kind(&refreshed) != kind(&stat)
-            || ((is_folder || dirty.is_empty()) && !same_item(&refreshed, &stat))
-        {
+        let changed = if is_template(path) && !dirty.is_empty() {
+            !vault.drafts[path].identity.matches_selection(&refreshed)
+        } else {
+            (is_folder || dirty.is_empty()) && !same_item(&refreshed, &stat)
+        };
+        if kind(&refreshed) != kind(&stat) || changed {
             return Err(RelocationError::NotMoved(io::Error::other(
                 "source changed before moving to trash",
             )));
@@ -602,7 +632,7 @@ fn folded(name: &OsStr) -> String {
         .collect()
 }
 
-fn reserves(draft: &Path, destination: &Path) -> bool {
+pub(crate) fn reserves(draft: &Path, destination: &Path) -> bool {
     let mut draft = draft.iter();
     destination.iter().all(|part| {
         draft
@@ -627,8 +657,17 @@ pub(crate) fn restore(vault: &mut Vault, entry: &TrashEntry) -> io::Result<PathB
         ));
     }
     let mut parents = RestoreParents::default();
+    let opened = parents.open(&fd, parent)?;
+    if is_template(original)
+        && !same_item(
+            &fs::fstat(&opened)?,
+            &fs::fstat(templates::directory(&fd)?)?,
+        )
+    {
+        return Err(invalid_path());
+    }
     let mut target = Location {
-        parent: parents.open(&fd, parent)?,
+        parent: opened,
         name: OsString::new(),
     };
     for attempt in 0..=usize::MAX {
@@ -660,4 +699,38 @@ pub(crate) fn restore(vault: &mut Vault, entry: &TrashEntry) -> io::Result<PathB
         io::ErrorKind::AlreadyExists,
         "no available restore name",
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs as disk;
+
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn trash_rejects_a_template_replaced_after_saving_the_dirty_draft() -> io::Result<()> {
+        let root = tempdir()?;
+        let cache = tempdir()?;
+        let mut vault = Vault::with_cache(root.path(), cache.path())?;
+        let path = vault.create_template()?;
+        let file = root.path().join(&path);
+        let saved = root.path().join(".saved");
+        vault.edit("saved before trash")?;
+        let target = vault.trash_target(&path)?;
+
+        let result = move_item_with_save(&mut vault, &target, true, |vault, note| {
+            vault.save_draft(note)?;
+            disk::rename(&file, &saved)?;
+            disk::write(&file, "external replacement")
+        });
+
+        assert!(result.is_err());
+        assert_eq!(disk::read(&file)?, b"external replacement");
+        assert_eq!(disk::read(&saved)?, b"saved before trash");
+        assert!(vault.trash_entries()?.is_empty());
+        assert_eq!(vault.current_path(), Some(path.as_path()));
+        assert_eq!(vault.text(), Some("saved before trash"));
+        Ok(())
+    }
 }
